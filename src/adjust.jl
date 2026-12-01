@@ -174,8 +174,6 @@ function _adjust(r::T, nt::NamedTuple) where T <: AbstractRule
   return ConstructionBase.constructorof(T)(vals...)
 end
 
-_adjust_args(::AbstractRule, nt::NamedTuple) = nt
-
 function _setrule!(ℓ::Leaf{R}, r) where R
   r isa R || throw(ArgumentError("adjust! cannot change the type of the rule in a Leaf, from $R to $(typeof(r)). \
     Construct the rule with the number types it should keep, e.g. `Descent(1.0)` instead of `Descent(1)`."))

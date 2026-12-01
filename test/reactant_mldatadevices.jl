@@ -207,8 +207,8 @@ end
     @test Array(p_ra) ≈ p_cpu rtol=1e-5
     @test Array(p_eager) ≈ p_cpu rtol=1e-5
 
-    # Values are converted before they move to the device, and checked as for the CPU rule.
-    kw = (ns_coefficients = [3, -4, 2], ns_steps = Int32(3))
+    # `adjust!` converts and checks the new values as for the CPU rule.
+    kw = (ns_coefficients = (3, -4, 2), ns_steps = Int32(3))
     Optimisers.adjust!(st_eager; kw...)
     Optimisers.adjust!(st; kw...)
     Optimisers.update!(st, p_cpu, grads[1])

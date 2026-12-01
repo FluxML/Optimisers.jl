@@ -755,11 +755,11 @@ Muon(; eta = 0.02, mu = 0.95, lambda = 0.0, kw...) = Muon(eta, mu, lambda; kw...
 const _MUON_ADJUST_LR_FNS = (:original, :match_rms_adamw, :spectral_unclamped)
 
 adjust(r::Muon, eta::Real) = _muon_checked(_adjust(r, (; eta)))
-adjust(r::Muon; kw...) = _muon_checked(_adjust(r, _adjust_args(r, NamedTuple(kw))))
+adjust(r::Muon; kw...) = _muon_checked(_adjust(r, _muon_adjust_args(NamedTuple(kw))))
 
 # Give the new values the types of the fields, so that `adjust!` can store the new rule in
 # the same `Leaf`. (Then `_keeptype` converts the coefficients to the old number type.)
-function _adjust_args(::Muon, nt::NamedTuple)
+function _muon_adjust_args(nt::NamedTuple)
   if haskey(nt, :ns_coefficients)
     nt = merge(nt, (; ns_coefficients = _muon_coefficients(nt.ns_coefficients)))
   end
