@@ -93,7 +93,7 @@ function Optimisers._adjust(opt::ReactantOptimiser, nt::NamedTuple)
     # A rule holding no tracked number, e.g. an integer `Descent(1)`, keeps the new values
     # on the host too.
     dev isa ReactantDevice || return ReactantOptimiser(Optimisers.adjust(opt.opt; nt...))
-    nt′ = with_track_numbers(dev, AbstractFloat)(nt)
+    nt′ = with_track_numbers(dev, AbstractFloat)(Optimisers._adjust_args(opt.opt, nt))
     return ReactantOptimiser(Optimisers.adjust(opt.opt; nt′...))
 end
 

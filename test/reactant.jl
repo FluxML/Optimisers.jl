@@ -140,6 +140,24 @@ end
     @test Array(p_ra) ≈ p_cpu rtol=1e-6
 end
 
+# The checks made by `adjust` cannot branch on traced numbers.
+@testset "Muon adjust! while tracing" begin
+    function step!(st, p, g, kw)
+        Optimisers.adjust!(st; kw...)
+        return Optimisers.update!(st, p, g)
+    end
+    rng = Random.MersenneTwister(0)
+    p, g = randn(rng, 6, 4), randn(rng, 6, 4)
+    kw = (eta = 0.011, mu = 0.9, lambda = 0.1, epsilon = 0.2, ns_coefficients = (1.5, -0.5, 0.0))
+    track(x) = Reactant.to_rarray(x; track_numbers=AbstractFloat)
+
+    _, p_cpu = Optimisers.update(Optimisers.setup(Muon(; kw...), p), p, g)
+    p_ra = Reactant.to_rarray(copy(p))
+    st_ra = @jit Optimisers.setup(track(Muon()), p_ra)
+    _, p_ra = @jit step!(st_ra, p_ra, Reactant.to_rarray(g), track(kw))
+    @test Array(p_ra) ≈ p_cpu rtol=1e-6
+end
+
 @testset "AccumGrad" begin
     opt = OptimiserChain(AccumGrad(2), Descent(1.0))
     opt_ra = Reactant.to_rarray(opt; track_numbers=Number)

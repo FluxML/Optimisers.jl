@@ -206,6 +206,18 @@ end
     end
     @test Array(p_ra) ≈ p_cpu rtol=1e-5
     @test Array(p_eager) ≈ p_cpu rtol=1e-5
+
+    # Values are converted before they move to the device, and checked as for the CPU rule.
+    kw = (ns_coefficients = [3, -4, 2], ns_steps = Int32(3))
+    Optimisers.adjust!(st_eager; kw...)
+    Optimisers.adjust!(st; kw...)
+    Optimisers.update!(st, p_cpu, grads[1])
+    Optimisers.update!(st_eager, p_eager, cdev(grads[1]))
+    @test Array(p_eager) ≈ p_cpu rtol=1e-5
+    @test_throws DomainError Optimisers.adjust!(st_eager; epsilon = -2f0)
+    @test_throws DomainError Optimisers.adjust!(st_eager; mu = 1f0)
+    @test_throws DomainError Optimisers.adjust!(st_eager; ns_coefficients = (1f0, Inf32, 0f0))
+    @test_throws ArgumentError Optimisers.adjust!(st_eager; ns_coefficients = (1 + im, 0, 0))
 end
 
 # The new value must reach the rules inside the container, and stay tracked so that an

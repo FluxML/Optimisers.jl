@@ -10,6 +10,7 @@ using Reactant: ConcretePJRTNumber, ConcreteIFRTNumber
 @inline function Optimisers._assert_positive_eta(eta, ::TracedRNumber{Bool})
     return
 end
+@inline Optimisers._assert_domain(::TracedRNumber{Bool}, val, msg) = nothing
 
 # The generic `map` scalar-indexes, which is disallowed on GPU. Build on the host and
 # place it like `zero(x)` does.

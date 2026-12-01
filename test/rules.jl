@@ -424,8 +424,10 @@ end
 
 @testset "Muon" begin
   @testset "constructors" begin
-    @test Muon(0.1, 0.9, 0.01, 1e-6; nesterov = false) ===
+    @test Muon(0.1, 0.9, 0.01; epsilon = 1e-6, nesterov = false) ===
       Muon(eta = 0.1, mu = 0.9, lambda = 0.01, epsilon = 1e-6, nesterov = false)
+    # The fourth field was once `nesterov`, so it must not be read as `epsilon`:
+    @test_throws MethodError Muon(0.1, 0.9, 0.01, false)
     @test Optimisers.adjust(Muon(nesterov = false), 0.1) === Muon(0.1; nesterov = false)
     @test_throws DomainError Muon(-0.1)
     @test_throws DomainError Muon(0.02, 1)
@@ -436,12 +438,23 @@ end
     @test_throws DomainError Muon(ns_steps = 0)
     @test_throws DomainError Muon(ns_steps = -1)
     @test_throws ArgumentError Muon(adjust_lr_fn = :bogus)
+    @test_throws DomainError Muon(epsilon = -2.0)
+    @test_throws DomainError Muon(epsilon = NaN)
+    @test_throws DomainError Muon(epsilon = Inf)
+    @test Muon(epsilon = 0).epsilon === 0.0
+    @test_throws ArgumentError Muon(ns_coefficients = (1 + im, 0, 0))
+    @test_throws ArgumentError Muon(ns_coefficients = (1, 0, "0"))
+    @test_throws DomainError Muon(ns_coefficients = (1.0, NaN, 0.0))
 
     # `adjust` rebuilds field by field, skipping the keyword constructor, so it checks too:
     @test_throws ArgumentError Optimisers.adjust(Muon(); adjust_lr_fn = :bogus)
     @test_throws ArgumentError Optimisers.adjust(Muon(); ns_coefficients = (1.0, 2.0))
     @test_throws DomainError Optimisers.adjust(Muon(); ns_steps = 0)
     @test_throws DomainError Optimisers.adjust(Muon(); mu = 1.0)
+    @test_throws DomainError Optimisers.adjust(Muon(); epsilon = -2.0)
+    @test_throws ArgumentError Optimisers.adjust(Muon(); ns_coefficients = (1 + im, 0, 0))
+    @test_throws DomainError Optimisers.adjust(Muon(); ns_coefficients = (1, Inf, 0))
+    @test_throws TypeError Optimisers.adjust(Muon(); ns_steps = 3.0)
     @test_throws DomainError Optimisers.adjust(Muon(), -0.1)  # the positional `eta` path
     # Which covers `adjust!` on a tree, the filter and rule-type forms, and a wrapped Muon,
     # all of which reach those methods through `_adjust_rule`:
@@ -455,6 +468,10 @@ end
     @test Optimisers.adjust(Muon(), 0.1) === Muon(0.1)
     @test Optimisers.adjust(Muon(); adjust_lr_fn = :match_rms_adamw) ===
       Muon(adjust_lr_fn = :match_rms_adamw)
+    # ... including those which the constructor converts:
+    st = Optimisers.setup(Muon(), rand(2, 2))
+    Optimisers.adjust!(st; ns_coefficients = [3, -4, 2], ns_steps = Int32(3))
+    @test st.rule === Muon(ns_coefficients = (3.0, -4.0, 2.0), ns_steps = 3)
     @test sprint(show, Muon()) == "Muon(eta=0.02, mu=0.95, lambda=0.0, epsilon=1.0e-7, " *
       "nesterov=true, adjust_lr_fn=:original, ns_coefficients=(3.4445, -4.775, 2.0315), ns_steps=5)"
   end

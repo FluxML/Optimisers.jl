@@ -628,7 +628,7 @@ function apply!(o::AdaBelief, state, x::AbstractArray{T}, dx) where T
 end
 
 """
-    Muon(η = 0.02, μ = 0.95, λ = 0, ϵ = 1e-7; nesterov = true, adjust_lr_fn = :original,
+    Muon(η = 0.02, μ = 0.95, λ = 0; epsilon = 1e-7, nesterov = true, adjust_lr_fn = :original,
          ns_coefficients = (3.4445, -4.7750, 2.0315), ns_steps = 5)
     Muon(; [eta, mu, lambda, epsilon, nesterov, adjust_lr_fn, ns_coefficients, ns_steps])
 
@@ -645,7 +645,7 @@ this is the same scaling as in the reference. Note that `γ` multiplies only `O`
 the weight decay uses `η` alone, as in the reference and in PyTorch.
 
 `O` comes from `ns_steps` steps of a quintic Newton-Schulz iteration, starting from
-`m / (norm(m) + ϵ)`. The default coefficients are tuned for speed rather than convergence:
+`m / (norm(m) + epsilon)`. The default coefficients are tuned for speed rather than convergence:
 after five steps, singular values of `m / norm(m)` above about `0.003` end up between
 `0.68` and `1.2`, and smaller ones stay smaller. This runs in the element type of `x`,
 while the reference uses `BFloat16`.
@@ -657,8 +657,8 @@ while the reference uses `BFloat16`.
                   with `0 ≤ μ < 1`.
 - Weight decay (`λ == lambda`): Decoupled weight decay, multiplied by the learning rate,
                   as in the reference and in [`AdamW`](@ref).
-- Machine epsilon (`ϵ == epsilon`): Constant added to `norm(m)` before dividing by it,
-                  to prevent division by zero when the momentum is zero.
+- Keyword `epsilon`: Constant added to `norm(m)` before dividing by it, to prevent
+                  division by zero when the momentum is zero, with `epsilon ≥ 0`.
 - Keyword `nesterov`: If `true`, orthogonalise `μ * m + (1 - μ) * dx` (with the new `m`)
                   instead of `m`.
 - Keyword `adjust_lr_fn`: Which shape-dependent scaling `γ` to apply to `O`, one of
@@ -666,6 +666,11 @@ while the reference uses `BFloat16`.
 - Keyword `ns_coefficients`: The three coefficients `(a, b, c)` of the quintic iteration,
                   which acts on each singular value as `σ ↦ a * σ + b * σ^3 + c * σ^5`.
 - Keyword `ns_steps`: How many times to apply that iteration, with `ns_steps ≥ 1`.
+
+!!! note
+    A step compiled by Reactant has `nesterov`, `adjust_lr_fn` and `ns_steps` built into it.
+    Changing them with [`adjust!`](@ref Optimisers.adjust!) has no effect on that step until
+    it is recompiled.
 
 # Scaling by shape
 
@@ -737,36 +742,55 @@ struct Muon{Teta,Tmu,Tlambda,Teps,Tcoef} <: AbstractRule
   ns_steps::Int
 end
 
-function Muon(η, μ = 0.95, λ = 0.0, ϵ = 1e-7; nesterov::Bool = true,
+function Muon(η, μ = 0.95, λ = 0.0; epsilon = 1e-7, nesterov::Bool = true,
               adjust_lr_fn::Symbol = :original,
               ns_coefficients = (3.4445, -4.7750, 2.0315), ns_steps::Integer = 5)
-  _muon_check(η, μ, adjust_lr_fn, ns_coefficients, ns_steps)
-  return Muon(float(η), float(μ), float(λ), float(ϵ), nesterov, adjust_lr_fn,
-              map(float, Tuple(ns_coefficients)), Int(ns_steps))
+  coefficients = map(float, _muon_coefficients(ns_coefficients))
+  return _muon_checked(Muon(float(η), float(μ), float(λ), float(epsilon), nesterov,
+                            adjust_lr_fn, coefficients, Int(ns_steps)))
 end
+
+Muon(; eta = 0.02, mu = 0.95, lambda = 0.0, kw...) = Muon(eta, mu, lambda; kw...)
 
 const _MUON_ADJUST_LR_FNS = (:original, :match_rms_adamw, :spectral_unclamped)
 
-Muon(; eta = 0.02, mu = 0.95, lambda = 0.0, epsilon = 1e-7, kw...) =
-  Muon(eta, mu, lambda, epsilon; kw...)
+# `_adjust` rebuilds a rule field by field, skipping the constructor above, so repeat its
+# conversions and checks here. Every path into `adjust` for one rule reaches one of these two.
+adjust(r::Muon, eta::Real) = _muon_checked(_adjust(r, (; eta)))
+adjust(r::Muon; kw...) = _muon_checked(_adjust(r, _adjust_args(r, NamedTuple(kw))))
 
-function _muon_check(η, μ, adjust_lr_fn, ns_coefficients, ns_steps)
-  η < 0 && throw(DomainError(η, "the learning rate cannot be negative"))
-  0 <= μ < 1 || throw(DomainError(μ, "the momentum must satisfy 0 ≤ μ < 1"))
-  adjust_lr_fn in _MUON_ADJUST_LR_FNS || _muon_bad_adjust_lr_fn(adjust_lr_fn)
-  length(ns_coefficients) == 3 || throw(ArgumentError(
-    "Muon needs three Newton-Schulz coefficients, got $(length(ns_coefficients))"))
-  ns_steps > 0 || throw(DomainError(ns_steps, "the number of Newton-Schulz steps must be positive"))
-  return nothing
+# Give the new values the types of the fields, so that `adjust!` can store the new rule in
+# the same `Leaf`. (Then `_keeptype` converts the coefficients to the old number type.)
+function _adjust_args(::Muon, nt::NamedTuple)
+  if haskey(nt, :ns_coefficients)
+    nt = merge(nt, (; ns_coefficients = _muon_coefficients(nt.ns_coefficients)))
+  end
+  if haskey(nt, :ns_steps)
+    nt = merge(nt, (; ns_steps = Int(nt.ns_steps::Integer)))
+  end
+  return nt
 end
 
-# `_adjust` rebuilds a rule field by field, skipping the keyword constructor above, so
-# repeat its checks here. Every path into `adjust` for one rule reaches one of these two.
-adjust(r::Muon, eta::Real) = _muon_checked(_adjust(r, (; eta)))
-adjust(r::Muon; kw...) = _muon_checked(_adjust(r, NamedTuple(kw)))
+# Not `c isa Real`, as Reactant's numbers are not.
+function _muon_coefficients(cs)
+  length(cs) == 3 || throw(ArgumentError(
+    "Muon needs three Newton-Schulz coefficients, got $(length(cs))"))
+  all(c -> c isa Number && !(c isa Complex), cs) || throw(ArgumentError(
+    "Muon's Newton-Schulz coefficients must be real numbers, got $cs"))
+  return Tuple(cs)
+end
 
+# The numbers may be traced by Reactant, hence `_assert_domain`, and `&` in place of `&&`.
 function _muon_checked(r::Muon)
-  _muon_check(r.eta, r.mu, r.adjust_lr_fn, r.ns_coefficients, r.ns_steps)
+  _assert_positive_eta(r.eta)
+  _assert_domain((0 <= r.mu) & (r.mu < 1), r.mu, "the momentum must satisfy 0 ≤ μ < 1")
+  _assert_domain((0 <= r.epsilon) & (r.epsilon < Inf), r.epsilon,
+    "epsilon must be finite, and cannot be negative")
+  for c in r.ns_coefficients
+    _assert_domain(isfinite(c), c, "the Newton-Schulz coefficients must be finite")
+  end
+  r.adjust_lr_fn in _MUON_ADJUST_LR_FNS || _muon_bad_adjust_lr_fn(r.adjust_lr_fn)
+  r.ns_steps > 0 || throw(DomainError(r.ns_steps, "the number of Newton-Schulz steps must be positive"))
   return r  # unchanged, so that `adjust!` can store it back in the same `Leaf`
 end
 
