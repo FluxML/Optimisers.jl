@@ -754,8 +754,6 @@ Muon(; eta = 0.02, mu = 0.95, lambda = 0.0, kw...) = Muon(eta, mu, lambda; kw...
 
 const _MUON_ADJUST_LR_FNS = (:original, :match_rms_adamw, :spectral_unclamped)
 
-# `_adjust` rebuilds a rule field by field, skipping the constructor above, so repeat its
-# conversions and checks here. Every path into `adjust` for one rule reaches one of these two.
 adjust(r::Muon, eta::Real) = _muon_checked(_adjust(r, (; eta)))
 adjust(r::Muon; kw...) = _muon_checked(_adjust(r, _adjust_args(r, NamedTuple(kw))))
 
@@ -771,7 +769,6 @@ function _adjust_args(::Muon, nt::NamedTuple)
   return nt
 end
 
-# Not `c isa Real`, as Reactant's numbers are not.
 function _muon_coefficients(cs)
   length(cs) == 3 || throw(ArgumentError(
     "Muon needs three Newton-Schulz coefficients, got $(length(cs))"))
@@ -780,7 +777,6 @@ function _muon_coefficients(cs)
   return Tuple(cs)
 end
 
-# The numbers may be traced by Reactant, hence `_assert_domain`, and `&` in place of `&&`.
 function _muon_checked(r::Muon)
   _assert_positive_eta(r.eta)
   _assert_domain((0 <= r.mu) & (r.mu < 1), r.mu, "the momentum must satisfy 0 ≤ μ < 1")
