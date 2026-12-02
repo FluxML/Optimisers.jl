@@ -854,6 +854,85 @@ _sumabs2(G::AbstractArray{<:Union{Float16, Complex{Float16}}}) =
   sum(x -> abs2(convert(promote_type(eltype(G), Float32), x)), vec(G); dims = 1)  # avoids overflow and underflow
 
 """
+    AdaFactor(η = 1e-2; beta2_decay = -0.8, epsilon = (nothing, 1e-3), d = 1.0, lambda = 0.0)
+    AdaFactor(; [eta, beta2_decay, epsilon, d, lambda])
+
+[AdaFactor](https://arxiv.org/abs/1804.04235) optimiser, following
+[PyTorch's `Adafactor`](https://docs.pytorch.org/docs/2.15/generated/torch.optim.Adafactor.html),
+which has no momentum.
+
+Like [`Adam`](@ref), it divides the gradient by the square root of a moving average `V̂` of
+its square. For an array with two or more dimensions, it stores only the averages of the
+square over each row and each column, which take memory proportional to `r + c` for an
+`(r, c)` matrix, and builds `V̂` from them. A vector keeps the full `V̂`, as in Adam.
+
+The step is relative to the size of the parameter `x`: it is `max(ϵ₂, rms(x)) * ρ`,
+where `ρ = min(η, 1 / sqrt(t))` at step `t`. The update is then scaled down when its root mean
+square exceeds `d`.
+
+# Parameters
+- Learning rate (`η == eta`): Not a step size, unlike for other rules. It is the largest
+                  allowed value of the relative step size `ρ`, and it multiplies the weight decay.
+                  This is PyTorch's `lr`. The paper uses `0.01` and does not apply weight decay.
+- Keyword `beta2_decay`: The exponent `τ < 0` in the decay `β₂ = 1 - t^τ` of the moving
+                  average `V̂`, which therefore approaches one during training.
+- Keyword `epsilon`: A tuple `(ϵ₁, ϵ₂)`. `ϵ₁` prevents division by zero, and defaults to
+                  `nothing`, meaning `eps` of the parameters' element type. `ϵ₂` is the smallest
+                  value of `rms(x)` used for the step, so that parameters starting at zero can move.
+                  Both must satisfy `ϵ ≥ 0`.
+- Keyword `d`: Clipping threshold `d > 0` for the root mean square of the update.
+- Keyword `lambda`: Decoupled weight decay `λ`, multiplied by `η`, as in [`AdamW`](@ref).
+
+!!! note
+    Changing `ϵ₁` with [`adjust!`](@ref Optimisers.adjust!) between `nothing` and a number
+    changes the type of the rule, which `adjust!` cannot do. Construct the rule with a
+    number to adjust it later.
+"""
+struct AdaFactor{Teta,Ttau,Teps,Td,Tlambda} <: AbstractRule
+  eta::Teta
+  beta2_decay::Ttau
+  epsilon::Teps
+  d::Td
+  lambda::Tlambda
+end
+
+function AdaFactor(η; beta2_decay = -0.8, epsilon = (nothing, 1e-3), d = 1.0, lambda = 0.0)
+  ϵ₁, ϵ₂ = epsilon
+  return _adafactor_checked(
+    AdaFactor(
+      float(η), float(beta2_decay),
+      (isnothing(ϵ₁) ? nothing : float(ϵ₁), float(ϵ₂)),
+      float(d),
+      float(lambda)
+    )
+  )
+end
+
+AdaFactor(; eta = 1e-2, beta2_decay = -0.8, epsilon = (nothing, 1e-3), d = 1.0, lambda = 0.0) =
+  AdaFactor(eta; beta2_decay=beta2_decay, epsilon=epsilon, d=d, lambda=lambda)
+
+function _adafactor_checked(r::AdaFactor)
+  _assert_positive_eta(r.eta)
+  _assert_domain(r.beta2_decay < 0, r.beta2_decay, "beta2_decay must be negative")
+  _assert_domain(r.d > 0, r.d, "the clipping threshold d must be positive")
+  ϵ₁, ϵ₂ = r.epsilon
+  isnothing(ϵ₁) || _assert_domain(ϵ₁ >= 0, ϵ₁, "epsilon[1] cannot be negative")
+  _assert_domain(ϵ₂ >= 0, ϵ₂, "epsilon[2] cannot be negative")
+  return r
+end
+
+function init(o::AdaFactor, x::AbstractArray{T}) where T
+  S = real(T)
+  ndims(x) < 2 && return (fill!(similar(x, S), 0), 1)  # full V̂ for vectors, plus the step t
+  r = fill!(similar(x, S, size(x, 1), 1, size(x)[3:end]...), 0)  # R: mean of G² over dim 2
+  c = fill!(similar(x, S, 1, size(x, 2), size(x)[3:end]...), 0)  # C: mean of G² over dim 1
+  return (r, c, 1)
+end
+
+adjust(r::AdaFactor, eta::Real) = _adafactor_checked(_adjust(r, (; eta)))
+adjust(r::AdaFactor; kw...) = _adafactor_checked(_adjust(r, NamedTuple(kw)))
+
+"""
     WeightDecay(λ = 5e-4)
     WeightDecay(; [lambda])
 
