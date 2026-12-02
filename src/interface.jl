@@ -373,6 +373,8 @@ end
   cond && throw(DomainError(eta, "the learning rate cannot be negative"))
 end
 
+@inline _assert_domain(ok::Bool, val, msg) = ok ? nothing : throw(DomainError(val, msg))
+
 _def_typeof(val) = typeof(val)
 _def_typeof(val::Expr) = typeof(eval(val))
 
