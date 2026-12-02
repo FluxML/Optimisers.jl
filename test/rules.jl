@@ -581,3 +581,37 @@ end
     @test xs ≈ x
   end
 end
+
+@testset "AdaFactor" begin
+  @testset "constructors" begin
+    kw = (beta2_decay = -0.5, epsilon = (1e-30, 1e-3), d = 2.0, lambda = 0.01)
+    @test AdaFactor(0.1; kw...) === AdaFactor(; eta = 0.1, kw...)
+    @test AdaFactor() === AdaFactor(1e-2)
+    @test AdaFactor().epsilon === (nothing, 1e-3)  # `nothing` means eps of the element type
+    @test AdaFactor(1; d = 2).eta === 1.0  # numbers become floats
+    @test AdaFactor(1; d = 2).d === 2.0
+
+    @test_throws DomainError AdaFactor(-0.1)
+    @test_throws DomainError AdaFactor(beta2_decay = 0)
+    @test_throws DomainError AdaFactor(beta2_decay = 0.8)
+    @test_throws DomainError AdaFactor(d = 0)
+    @test_throws DomainError AdaFactor(epsilon = (-1e-30, 1e-3))
+    @test_throws DomainError AdaFactor(epsilon = (NaN, 1e-3))
+    @test_throws DomainError AdaFactor(epsilon = (nothing, -1.0))
+    @test_throws DomainError AdaFactor(epsilon = (Inf, 1e-3))
+    @test_throws DomainError AdaFactor(epsilon = (nothing, Inf))
+    @test_throws DomainError AdaFactor(epsilon = (nothing, NaN))
+
+    # `adjust` rebuilds the rule without the constructor, so it checks too:
+    @test Optimisers.adjust(AdaFactor(), 0.1) === AdaFactor(0.1)
+    @test Optimisers.adjust(AdaFactor(); d = 2.0) === AdaFactor(d = 2.0)
+    @test_throws DomainError Optimisers.adjust(AdaFactor(), -0.1)
+    @test_throws DomainError Optimisers.adjust(AdaFactor(); d = -1.0)
+    @test_throws DomainError Optimisers.adjust(AdaFactor(); beta2_decay = 0.5)
+    @test_throws DomainError Optimisers.adjust(AdaFactor(epsilon = (1e-30, 1e-3)); epsilon = (-1.0, 1e-3))
+    @test_throws DomainError Optimisers.adjust!(Optimisers.setup(AdaFactor(), rand(2, 2)); d = -1.0)
+
+    # As documented, `adjust!` cannot change ϵ₁ from `nothing` to a number:
+    @test_throws ArgumentError Optimisers.adjust!(Optimisers.setup(AdaFactor(), rand(2, 2)); epsilon = (1e-30, 1e-3))
+  end
+end

@@ -879,7 +879,7 @@ square exceeds `d`.
 - Keyword `epsilon`: A tuple `(ϵ₁, ϵ₂)`. `ϵ₁` prevents division by zero, and defaults to
                   `nothing`, meaning `eps` of the parameters' element type. `ϵ₂` is the smallest
                   value of `rms(x)` used for the step, so that parameters starting at zero can move.
-                  Both must satisfy `ϵ ≥ 0`.
+                  Both must be finite, with `ϵ ≥ 0`.
 - Keyword `d`: Clipping threshold `d > 0` for the root mean square of the update.
 - Keyword `lambda`: Decoupled weight decay `λ`, multiplied by `η`, as in [`AdamW`](@ref).
 
@@ -916,8 +916,9 @@ function _adafactor_checked(r::AdaFactor)
   _assert_domain(r.beta2_decay < 0, r.beta2_decay, "beta2_decay must be negative")
   _assert_domain(r.d > 0, r.d, "the clipping threshold d must be positive")
   ϵ₁, ϵ₂ = r.epsilon
-  isnothing(ϵ₁) || _assert_domain(ϵ₁ >= 0, ϵ₁, "epsilon[1] cannot be negative")
-  _assert_domain(ϵ₂ >= 0, ϵ₂, "epsilon[2] cannot be negative")
+  isnothing(ϵ₁) || _assert_domain((0 <= ϵ₁) & (ϵ₁ < Inf), ϵ₁,
+    "epsilon[1] must be finite, and cannot be negative")
+  _assert_domain((0 <= ϵ₂) & (ϵ₂ < Inf), ϵ₂, "epsilon[2] must be finite, and cannot be negative")
   return r
 end
 
