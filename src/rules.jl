@@ -516,7 +516,7 @@ function apply!(o::NAdam, state, x::AbstractArray{T}, dx) where T
   @.. mt = β[1] * mt + (1 - β[1]) * dx
   @.. vt = β[2] * vt + (1 - β[2]) * abs2(dx)
   dx′ = @lazy (β[1] * mt / (1 - β[1] * βt[1]) + (1 - β[1]) * dx / (1 - βt[1])) /
-          (sqrt(vt * β[2] / (1 - βt[2])) + ϵ) * η
+          (sqrt(vt / (1 - βt[2])) + ϵ) * η
 
   return (mt, vt, _next_betas(βt, β)), dx′
 end
