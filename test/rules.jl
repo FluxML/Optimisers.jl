@@ -620,4 +620,19 @@ end
     # As documented, `adjust!` cannot change ϵ₁ from `nothing` to a number:
     @test_throws ArgumentError Optimisers.adjust!(Optimisers.setup(AdaFactor(), rand(2, 2)); epsilon = (1e-30, 1e-3))
   end
+
+  @testset "first step is exact for a rank-1 gradient, size $(size(dx))" for dx in (
+      randn(5),                                                   # full V̂
+      randn(4) * randn(6)',                                       # factored
+      cat(randn(3) * randn(4)', randn(3) * randn(4)'; dims = 3),  # factored, one factorisation per slice
+    )
+    # On the first step β₂ = 0, so V̂ comes from this gradient alone. When G ⊙ G has rank 1,
+    # the row and column means rebuild it exactly, so U = G ./ |G| = sign.(G), rms(U) = 1 needs
+    # no clipping, and the whole step is α .* sign.(G):
+    x = randn(size(dx))
+    st, x′ = Optimisers.update(Optimisers.setup(AdaFactor(0.1), x), x, dx)
+    α = max(1e-3, sqrt(sum(abs2, x) / length(x))) * 0.1
+    @test x .- x′ ≈ α .* sign.(dx)
+    @test st.state[end] === 2  # the step counter stays an Int
+  end
 end

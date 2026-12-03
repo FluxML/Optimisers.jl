@@ -924,10 +924,10 @@ end
 
 function init(o::AdaFactor, x::AbstractArray{T}) where T
   S = real(opmath(T))
-  ndims(x) < 2 && return (fill!(similar(x, S), 0), 1)  # full V̂ for vectors, plus the step t
+  ndims(x) < 2 && return (fill!(similar(x, S), 0), _state_scalar(x, 1))  # full V̂ for vectors, plus the step t
   r = fill!(similar(x, S, size(x, 1), 1, size(x)[3:end]...), 0)  # R: mean of G² over dim 2
   c = fill!(similar(x, S, 1, size(x, 2), size(x)[3:end]...), 0)  # C: mean of G² over dim 1
-  return (r, c, 1)
+  return (r, c, _state_scalar(x, 1))  # the step t is a device scalar under Reactant
 end
 
 adjust(r::AdaFactor, eta::Real) = _adafactor_checked(_adjust(r, (; eta)))
@@ -951,7 +951,7 @@ function apply!(o::AdaFactor, state, x::AbstractArray{T}, dx) where T
   Û = @lazy U / clip
   dx′ = @lazy α * Û + η * λ * x
 
-  return (stats..., t + 1), dx′
+  return (stats..., _state_scalar(t, t + 1)), dx′
 end
 
 _rms(x) = sqrt.(_sumabs2(x) ./ length(x))
