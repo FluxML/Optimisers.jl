@@ -947,7 +947,7 @@ function apply!(o::AdaFactor, state, x::AbstractArray{T}, dx) where T
 
   U = @. dx / max(sqrt(V̂), ϵ₁)
 
-  clip = max.(1, _rms(U) ./ d) 
+  clip = max.(1, _rms(U) ./ d)
   Û = @lazy U / clip
   dx′ = @lazy α * Û + η * λ * x
 
@@ -968,7 +968,7 @@ function _adafactor_second_moment!((r, c)::Tuple{AbstractArray,AbstractArray}, d
   @.. r = β * r + (1 - β) * g²_rows
   @.. c = β * c + (1 - β) * g²_cols
   denom = max.(sum(r; dims = 1) ./ size(r, 1), ϵ)           # max(1ₙᵀ·Rₜ, ϵ₁), (1, 1, …)
-  return (r, c), @lazy r * c / denom          
+  return (r, c), @lazy r * c / denom
 end
 
 function Base.show(io::IO, o::AdaFactor)
