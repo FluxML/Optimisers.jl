@@ -158,6 +158,46 @@ end
     @test Array(p_ra) ≈ p_cpu rtol=1e-6
 end
 
+# A training loop compiles the step once and reuses it, so AdaFactor's step counter must be a
+# traced scalar, not a Julia Int that would be fixed at compile time.
+@testset "AdaFactor parity with CPU, compiled once, size $sz" for sz in ((7,), (6, 4), (3, 5, 2))
+    rng = Random.MersenneTwister(0)
+    p = randn(rng, sz)
+    grads = [randn(rng, sz) for _ in 1:4]
+    opt = AdaFactor(0.1; lambda = 0.1, d = 0.5)
+
+    st_cpu, p_cpu = Optimisers.setup(opt, p), copy(p)
+    for g in grads
+        st_cpu, p_cpu = Optimisers.update(st_cpu, p_cpu, g)
+    end
+
+    p_ra = Reactant.to_rarray(copy(p))
+    st_ra = Optimisers.setup(opt, p_ra)
+    step! = Reactant.@compile Optimisers.update!(st_ra, p_ra, Reactant.to_rarray(grads[1]))
+    for g in grads
+        st_ra, p_ra = step!(st_ra, p_ra, Reactant.to_rarray(g))
+    end
+    @test Array(p_ra) ≈ p_cpu rtol=1e-6
+    @test Int(st_ra.state[end]) == 5
+end
+
+@testset "AdaFactor adjust! while tracing" begin
+    function step!(st, p, g, kw)
+        Optimisers.adjust!(st; kw...)
+        return Optimisers.update!(st, p, g)
+    end
+    rng = Random.MersenneTwister(0)
+    p, g = randn(rng, 6, 4), randn(rng, 6, 4)
+    kw = (eta = 0.05, beta2_decay = -0.5, d = 0.5, lambda = 0.1)
+    track(x) = Reactant.to_rarray(x; track_numbers=AbstractFloat)
+
+    _, p_cpu = Optimisers.update(Optimisers.setup(AdaFactor(; kw...), p), p, g)
+    p_ra = Reactant.to_rarray(copy(p))
+    st_ra = @jit Optimisers.setup(track(AdaFactor()), p_ra)
+    _, p_ra = @jit step!(st_ra, p_ra, Reactant.to_rarray(g), track(kw))
+    @test Array(p_ra) ≈ p_cpu rtol=1e-6
+end
+
 @testset "AccumGrad" begin
     opt = OptimiserChain(AccumGrad(2), Descent(1.0))
     opt_ra = Reactant.to_rarray(opt; track_numbers=Number)
