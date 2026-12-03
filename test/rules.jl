@@ -11,6 +11,7 @@ RULES = [
   AdaGrad(), AdaMax(), AdaDelta(), AMSGrad(), NAdam(),
   AdamW(), RAdam(), OAdam(), AdaBelief(), Lion(),
   MixedPrecision(Float64, Adam()),
+  AdaFactor(),
   # A few chained combinations:
   OptimiserChain(SignDecay(0.001), Adam(0.001)),
   OptimiserChain(ClipNorm(), Adam(0.001)),
@@ -351,7 +352,10 @@ end
     "RMSProp(eta=0.001, rho=0.9, epsilon=1.0e-8, centred=true)"
   @test sprint(show, AdamW()) ==
     "AdamW(eta=0.001, beta=(0.9, 0.999), lambda=0.0, epsilon=1.0e-8, couple=true)"
+  @test sprint(show, AdaFactor()) ==
+    "AdaFactor(eta=0.01, beta2_decay=-0.8, epsilon=(nothing, 0.001), d=1.0, lambda=0.0)"
   # Muon's own is checked alongside its constructors, below.
+
 end
 
 @testset "centred RMSProp with constant gradient" begin

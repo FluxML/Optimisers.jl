@@ -933,6 +933,11 @@ end
 adjust(r::AdaFactor, eta::Real) = _adafactor_checked(_adjust(r, (; eta)))
 adjust(r::AdaFactor; kw...) = _adafactor_checked(_adjust(r, NamedTuple(kw)))
 
+function Base.show(io::IO, o::AdaFactor)
+  print(io, "AdaFactor(eta=$(o.eta), beta2_decay=$(o.beta2_decay), epsilon=$(o.epsilon), ",
+        "d=$(o.d), lambda=$(o.lambda))")
+end
+
 """
     WeightDecay(λ = 5e-4)
     WeightDecay(; [lambda])
