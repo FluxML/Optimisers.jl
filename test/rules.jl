@@ -289,6 +289,33 @@ end
   @test st.state ≈ [0.01]
 end
 
+@testset "NAdam matches the paper" begin
+  # https://github.com/FluxML/Optimisers.jl/issues/280
+  # Dozat's NAdam with constant momentum μ = β[1], and the second moment
+  # estimate v / (1 - β[2]^t) of Adam and of PyTorch's NAdam
+  function nadam_ref(x, grads; η, β, ϵ)
+    x, m, v = copy(x), zero(x), zero(x)
+    for (t, g) in enumerate(grads)
+      @. m = β[1] * m + (1 - β[1]) * g
+      @. v = β[2] * v + (1 - β[2]) * g^2
+      m̂ = @. β[1] * m / (1 - β[1]^(t + 1)) + (1 - β[1]) * g / (1 - β[1]^t)
+      v̂ = @. v / (1 - β[2]^t)
+      @. x -= η * m̂ / (sqrt(v̂) + ϵ)
+    end
+    x
+  end
+  x0 = randn(5)
+  grads = [randn(5) for _ in 1:20]
+  for β in [(0.9, 0.999), (0.9, 0.9), (0.5, 0.8)]
+    st = Optimisers.setup(NAdam(0.01, β), x0)
+    x = x0
+    for g in grads
+      st, x = Optimisers.update(st, x, g)
+    end
+    @test x ≈ nadam_ref(x0, grads; η = 0.01, β, ϵ = 1e-8)
+  end
+end
+
 @testset "Float16 epsilon" begin
   # issue https://github.com/FluxML/Optimisers.jl/issues/167
   x = Float16[0.579, -0.729, 0.5493]
