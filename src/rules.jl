@@ -923,7 +923,7 @@ function _adafactor_checked(r::AdaFactor)
 end
 
 function init(o::AdaFactor, x::AbstractArray{T}) where T
-  S = real(T)
+  S = real(opmath(T))
   ndims(x) < 2 && return (fill!(similar(x, S), 0), 1)  # full V̂ for vectors, plus the step t
   r = fill!(similar(x, S, size(x, 1), 1, size(x)[3:end]...), 0)  # R: mean of G² over dim 2
   c = fill!(similar(x, S, 1, size(x, 2), size(x)[3:end]...), 0)  # C: mean of G² over dim 1
@@ -932,6 +932,43 @@ end
 
 adjust(r::AdaFactor, eta::Real) = _adafactor_checked(_adjust(r, (; eta)))
 adjust(r::AdaFactor; kw...) = _adafactor_checked(_adjust(r, NamedTuple(kw)))
+
+function apply!(o::AdaFactor, state, x::AbstractArray{T}, dx) where T
+  S = real(opmath(T))
+  η, τ, d, λ, t = S(o.eta), S(o.beta2_decay), S(o.d), S(o.lambda), last(state)
+  ϵ₁ = isnothing(o.epsilon[1]) ? eps(S) : _eps(T, o.epsilon[1])
+  ϵ₂ = S(o.epsilon[2])
+
+  β₂ = 1 - t^τ
+  ρ = min(η, 1 / sqrt(t))
+  α = max.(ϵ₂, _rms(x)) * ρ
+
+  stats, V̂ = _adafactor_second_moment!(Base.front(state), dx, β₂, ϵ₁)
+
+  U = @. dx / max(sqrt(V̂), ϵ₁)
+
+  clip = max.(1, _rms(U) ./ d) 
+  Û = @lazy U / clip
+  dx′ = @lazy α * Û + η * λ * x
+
+  return (stats..., t + 1), dx′
+end
+
+_rms(x) = sqrt.(_sumabs2(x) ./ length(x))
+
+function _adafactor_second_moment!((v,)::Tuple{AbstractArray}, dx, β, ϵ)
+  @.. v = β * v + (1 - β) * abs2(dx)
+  return (v,), v
+end
+
+function _adafactor_second_moment!((r, c)::Tuple{AbstractArray,AbstractArray}, dx, β, ϵ)
+  g²_rows = sum(abs2, dx; dims = 2) ./ size(dx, 2)          # (m, 1, …)
+  g²_cols = sum(abs2, dx; dims = 1) ./ size(dx, 1)          # (1, n, …)
+  @.. r = β * r + (1 - β) * g²_rows
+  @.. c = β * c + (1 - β) * g²_cols
+  denom = max.(sum(r; dims = 1) ./ size(r, 1), ϵ)           # max(1ₙᵀ·Rₜ, ϵ₁), (1, 1, …)
+  return (r, c), @lazy r * c / denom          
+end
 
 function Base.show(io::IO, o::AdaFactor)
   print(io, "AdaFactor(eta=$(o.eta), beta2_decay=$(o.beta2_decay), epsilon=$(o.epsilon), ",
