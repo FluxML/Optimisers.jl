@@ -939,8 +939,8 @@ function apply!(o::AdaFactor, state, x::AbstractArray{T}, dx) where T
   ϵ₁ = isnothing(o.epsilon[1]) ? eps(S) : _eps(T, o.epsilon[1])
   ϵ₂ = S(o.epsilon[2])
 
-  β₂ = 1 - t^τ
-  ρ = min(η, 1 / sqrt(t))
+  β₂ = 1 - S(t)^τ
+  ρ = min(η, 1 / sqrt(S(t)))
   α = max.(ϵ₂, _rms(x)) * ρ
 
   stats, V̂ = _adafactor_second_moment!(Base.front(state), dx, β₂, ϵ₁)
@@ -962,8 +962,9 @@ function _adafactor_second_moment!((v,)::Tuple{AbstractArray}, dx, β, ϵ)
 end
 
 function _adafactor_second_moment!((r, c)::Tuple{AbstractArray,AbstractArray}, dx, β, ϵ)
-  g²_rows = sum(abs2, dx; dims = 2) ./ size(dx, 2)          # (m, 1, …)
-  g²_cols = sum(abs2, dx; dims = 1) ./ size(dx, 1)          # (1, n, …)
+  g² = abs2.(dx)
+  g²_rows = sum(g²; dims = 2) ./ size(g², 2)          # (m, 1, …)
+  g²_cols = sum(g²; dims = 1) ./ size(g², 1)          # (1, n, …)
   @.. r = β * r + (1 - β) * g²_rows
   @.. c = β * c + (1 - β) * g²_cols
   denom = max.(sum(r; dims = 1) ./ size(r, 1), ϵ)           # max(1ₙᵀ·Rₜ, ϵ₁), (1, 1, …)
