@@ -113,6 +113,13 @@ end
         @test d2[:c] ≈ 1
       end
 
+      @testset "Dict keys outside KeyPath" for k in ((1, 2), 'a', 0.5)
+        d = Dict(k => [1.0, 2.0])
+        s = Optimisers.setup(Descent(0.25), d)
+        _, d2 = Optimisers.update(s, d, Dict(k => [2.0, -1.0]))
+        @test d2[k] == [0.5, 2.25]
+      end
+
       @testset "nested dict" begin
         d = Dict(1 => [1.0,2.0], 2 => Dict("a" => (; c=[3.0,4.0]), "b" => 1))
         s = Optimisers.setup(AdamW(0.1), d)
