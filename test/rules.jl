@@ -357,7 +357,6 @@ end
   @test sprint(show, Adafactor()) ==
     "Adafactor(eta=0.01, beta2_decay=-0.8, epsilon=(nothing, 0.001), d=1.0, lambda=0.0)"
   # Muon's own is checked alongside its constructors, below.
-
 end
 
 @testset "centred RMSProp with constant gradient" begin
@@ -588,8 +587,6 @@ end
   end
 end
 
-using BFloat16s: BFloat16
-
 @testset "Adafactor" begin
   @testset "constructors" begin
     kw = (beta2_decay = -0.5, epsilon = (1e-30, 1e-3), d = 2.0, lambda = 0.01)
@@ -625,6 +622,7 @@ using BFloat16s: BFloat16
   end
 
   @testset "first step is exact for a rank-1 gradient, size $(size(dx))" for dx in (
+      fill(randn()),                                              # 0-dim, full V̂
       randn(5),                                                   # full V̂
       randn(4) * randn(6)',                                       # factored
       cat(randn(3) * randn(4)', randn(3) * randn(4)'; dims = 3),  # factored, one factorisation per slice

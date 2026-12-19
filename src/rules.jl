@@ -852,6 +852,7 @@ end
 # Squares in `opmath`, so that Float16 and BFloat16 neither overflow nor lose precision:
 _abs2_opmath(g) = abs2(convert(opmath(typeof(g)), g))
 _sumabs2(G) = sum(_abs2_opmath, vec(G); dims = 1)
+_sumabs2(G::Number) = _abs2_opmath(G)  # a broadcast over 0-dim arrays returns a scalar
 
 """
     Adafactor(η = 1e-2; beta2_decay = -0.8, epsilon = (nothing, 1e-3), d = 1.0, lambda = 0.0)
@@ -942,8 +943,9 @@ function init(o::Adafactor, x::AbstractArray{T}) where T
   return (r, c, t)
 end
 
-# Zeros of type S shaped like y. Unlike `similar` with sizes, this keeps an SArray static:
-_adafactor_zeros(S, y) = S.(real.(zero(y)))
+# Zeros of type S shaped like y. Unlike `similar` with sizes, `zero` keeps an SArray static.
+# Broadcasting `S` instead fails on Reactant arrays outside `@jit`:
+_adafactor_zeros(S, y) = eltype(y) === S ? zero(y) : fill!(similar(y, S), 0)
 
 adjust(r::Adafactor, eta::Real) = _adafactor_checked(_adjust(r, (; eta)))
 adjust(r::Adafactor; kw...) = _adafactor_checked(_adjust(r, NamedTuple(kw)))
@@ -951,7 +953,7 @@ adjust(r::Adafactor; kw...) = _adafactor_checked(_adjust(r, NamedTuple(kw)))
 function apply!(o::Adafactor, state, x::AbstractArray{T}, dx) where T
   S = real(opmath(T))
   η, τ, d, λ, t = S(o.eta), S(o.beta2_decay), S(o.d), S(o.lambda), last(state)
-  ϵ₁ = isnothing(o.epsilon[1]) ? eps(S) : _eps(T, o.epsilon[1])
+  ϵ₁ = isnothing(o.epsilon[1]) ? eps(S) : S(o.epsilon[1])
   ϵ₂ = S(o.epsilon[2])
 
   β₂ = 1 - S(t)^τ
@@ -977,9 +979,10 @@ function _adafactor_second_moment!((v,)::Tuple{AbstractArray}, dx, β, ϵ)
 end
 
 function _adafactor_second_moment!((r, c)::Tuple{AbstractArray,AbstractArray}, dx, β, ϵ)
-  g² = _abs2_opmath.(dx)  # a Float16 gradient above 256 would square to Inf
-  g²_rows = sum(g²; dims = 2) ./ size(g², 2)          # (m, 1, …)
-  g²_cols = sum(g²; dims = 1) ./ size(g², 1)          # (1, n, …)
+  # Squaring in opmath, as a Float16 gradient above 256 would square to Inf:
+  g = Broadcast.materialize(dx)  # dx can be lazy, as after ClipNorm in a chain
+  g²_rows = sum(_abs2_opmath, g; dims = 2) ./ size(g, 2)  # (m, 1, …)
+  g²_cols = sum(_abs2_opmath, g; dims = 1) ./ size(g, 1)  # (1, n, …)
   @.. r = β * r + (1 - β) * g²_rows
   @.. c = β * c + (1 - β) * g²_cols
   denom = max.(sum(r; dims = 1) ./ size(r, 1), ϵ)           # max(1ₙᵀ·Rₜ, ϵ₁), (1, 1, …)
