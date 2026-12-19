@@ -22,7 +22,8 @@ The element type in which rules compute for parameters of element type `T`, like
 `opmath_type`: at least `Float32`, so `opmath(BFloat16) == opmath(Float16) == Float32`,
 while `Float32` and `Float64` are unchanged. Hyperparameters and bias corrections are
 converted to it, as `BFloat16(0.999) == 1` would make `Adam` divide zero by zero.
-States keep the element type of the parameters, as in PyTorch.
+States keep the element type of the parameters, as in PyTorch, except `Adafactor`,
+which keeps its state in `real(opmath(T))`.
 
 Number types which are not floats (such as `Dual` or Reactant's traced numbers) are unchanged.
 """

@@ -11,7 +11,7 @@ RULES = [
   AdaGrad(), AdaMax(), AdaDelta(), AMSGrad(), NAdam(),
   AdamW(), RAdam(), OAdam(), AdaBelief(), Lion(),
   MixedPrecision(Float64, Adam()),
-  AdaFactor(),
+  Adafactor(),
   # A few chained combinations:
   OptimiserChain(SignDecay(0.001), Adam(0.001)),
   OptimiserChain(ClipNorm(), Adam(0.001)),
@@ -190,8 +190,8 @@ end
               Adam(1e-2), RMSProp(1e-2), RMSProp(1e-2, centred = true), RAdam(1e-2), OAdam(1e-2), AdaGrad(1e-2), AdaDelta(0.9, 1e-5), NAdam(1e-2), AdaBelief(1e-2),
               # These weren't in Flux PR:
               Descent(1e-2), Momentum(1e-2), Nesterov(1e-2), AdamW(1e-2), AdaMax(1e-2), AMSGrad(1e-2),
-              # AdaFactor steps are relative to rms(w), so starting at w = 0 they need a larger ϵ₂ and η:
-              AdaFactor(1.0; epsilon = (nothing, 0.1)),
+              # Adafactor steps are relative to rms(w), so starting at w = 0 they need a larger ϵ₂ and η:
+              Adafactor(1.0; epsilon = (nothing, 0.1)),
               ]
     # Our "model" is just a complex number
     model = (w = zeros(ComplexF64, 1),)
@@ -354,8 +354,8 @@ end
     "RMSProp(eta=0.001, rho=0.9, epsilon=1.0e-8, centred=true)"
   @test sprint(show, AdamW()) ==
     "AdamW(eta=0.001, beta=(0.9, 0.999), lambda=0.0, epsilon=1.0e-8, couple=true)"
-  @test sprint(show, AdaFactor()) ==
-    "AdaFactor(eta=0.01, beta2_decay=-0.8, epsilon=(nothing, 0.001), d=1.0, lambda=0.0)"
+  @test sprint(show, Adafactor()) ==
+    "Adafactor(eta=0.01, beta2_decay=-0.8, epsilon=(nothing, 0.001), d=1.0, lambda=0.0)"
   # Muon's own is checked alongside its constructors, below.
 
 end
@@ -588,37 +588,40 @@ end
   end
 end
 
-@testset "AdaFactor" begin
+using BFloat16s: BFloat16
+
+@testset "Adafactor" begin
   @testset "constructors" begin
     kw = (beta2_decay = -0.5, epsilon = (1e-30, 1e-3), d = 2.0, lambda = 0.01)
-    @test AdaFactor(0.1; kw...) === AdaFactor(; eta = 0.1, kw...)
-    @test AdaFactor() === AdaFactor(1e-2)
-    @test AdaFactor().epsilon === (nothing, 1e-3)  # `nothing` means eps of the element type
-    @test AdaFactor(1; d = 2).eta === 1.0  # numbers become floats
-    @test AdaFactor(1; d = 2).d === 2.0
+    @test Adafactor(0.1; kw...) === Adafactor(; eta = 0.1, kw...)
+    @test Adafactor() === Adafactor(1e-2)
+    @test Adafactor().epsilon === (nothing, 1e-3)  # `nothing` means eps of the type the step is computed in
+    @test Adafactor(1; d = 2).eta === 1.0  # numbers become floats
+    @test Adafactor(1; d = 2).d === 2.0
 
-    @test_throws DomainError AdaFactor(-0.1)
-    @test_throws DomainError AdaFactor(beta2_decay = 0)
-    @test_throws DomainError AdaFactor(beta2_decay = 0.8)
-    @test_throws DomainError AdaFactor(d = 0)
-    @test_throws DomainError AdaFactor(epsilon = (-1e-30, 1e-3))
-    @test_throws DomainError AdaFactor(epsilon = (NaN, 1e-3))
-    @test_throws DomainError AdaFactor(epsilon = (nothing, -1.0))
-    @test_throws DomainError AdaFactor(epsilon = (Inf, 1e-3))
-    @test_throws DomainError AdaFactor(epsilon = (nothing, Inf))
-    @test_throws DomainError AdaFactor(epsilon = (nothing, NaN))
+    @test_throws DomainError Adafactor(-0.1)
+    @test_throws DomainError Adafactor(beta2_decay = 0)
+    @test_throws DomainError Adafactor(beta2_decay = 0.8)
+    @test_throws DomainError Adafactor(d = 0)
+    @test_throws DomainError Adafactor(d = 0.5)  # PyTorch requires d ≥ 1
+    @test_throws DomainError Adafactor(epsilon = (-1e-30, 1e-3))
+    @test_throws DomainError Adafactor(epsilon = (NaN, 1e-3))
+    @test_throws DomainError Adafactor(epsilon = (nothing, -1.0))
+    @test_throws DomainError Adafactor(epsilon = (Inf, 1e-3))
+    @test_throws DomainError Adafactor(epsilon = (nothing, Inf))
+    @test_throws DomainError Adafactor(epsilon = (nothing, NaN))
 
     # `adjust` rebuilds the rule without the constructor, so it checks too:
-    @test Optimisers.adjust(AdaFactor(), 0.1) === AdaFactor(0.1)
-    @test Optimisers.adjust(AdaFactor(); d = 2.0) === AdaFactor(d = 2.0)
-    @test_throws DomainError Optimisers.adjust(AdaFactor(), -0.1)
-    @test_throws DomainError Optimisers.adjust(AdaFactor(); d = -1.0)
-    @test_throws DomainError Optimisers.adjust(AdaFactor(); beta2_decay = 0.5)
-    @test_throws DomainError Optimisers.adjust(AdaFactor(epsilon = (1e-30, 1e-3)); epsilon = (-1.0, 1e-3))
-    @test_throws DomainError Optimisers.adjust!(Optimisers.setup(AdaFactor(), rand(2, 2)); d = -1.0)
+    @test Optimisers.adjust(Adafactor(), 0.1) === Adafactor(0.1)
+    @test Optimisers.adjust(Adafactor(); d = 2.0) === Adafactor(d = 2.0)
+    @test_throws DomainError Optimisers.adjust(Adafactor(), -0.1)
+    @test_throws DomainError Optimisers.adjust(Adafactor(); d = -1.0)
+    @test_throws DomainError Optimisers.adjust(Adafactor(); beta2_decay = 0.5)
+    @test_throws DomainError Optimisers.adjust(Adafactor(epsilon = (1e-30, 1e-3)); epsilon = (-1.0, 1e-3))
+    @test_throws DomainError Optimisers.adjust!(Optimisers.setup(Adafactor(), rand(2, 2)); d = -1.0)
 
     # As documented, `adjust!` cannot change ϵ₁ from `nothing` to a number:
-    @test_throws ArgumentError Optimisers.adjust!(Optimisers.setup(AdaFactor(), rand(2, 2)); epsilon = (1e-30, 1e-3))
+    @test_throws ArgumentError Optimisers.adjust!(Optimisers.setup(Adafactor(), rand(2, 2)); epsilon = (1e-30, 1e-3))
   end
 
   @testset "first step is exact for a rank-1 gradient, size $(size(dx))" for dx in (
@@ -630,9 +633,60 @@ end
     # the row and column means rebuild it exactly, so U = G ./ |G| = sign.(G), rms(U) = 1 needs
     # no clipping, and the whole step is α .* sign.(G):
     x = randn(size(dx))
-    st, x′ = Optimisers.update(Optimisers.setup(AdaFactor(0.1), x), x, dx)
+    st, x′ = Optimisers.update(Optimisers.setup(Adafactor(0.1), x), x, dx)
     α = max(1e-3, sqrt(sum(abs2, x) / length(x))) * 0.1
     @test x .- x′ ≈ α .* sign.(dx)
     @test st.state[end] === 2  # the step counter stays an Int
+  end
+
+  # Reference values from torch.optim.Adafactor 2.16 in Float64, with lr = 0.9, weight_decay = 0.1,
+  # d = 1 and the other settings at their defaults. Over 3 steps this covers the β₂ schedule,
+  # the moving averages, the switch from ρ = η to ρ = 1/√t, weight decay, and clipping, which is
+  # active on every step for the matrix. The vector starts with rms(x) < ϵ₂, so ϵ₂ sets its step.
+  @testset "matches PyTorch over 3 steps, $name" for (name, x, grads, want) in (
+      ("matrix", [0.5 -1.0; 2.0 0.25; -0.75 1.5],
+        [[0.1 -0.2; 0.3 0.05; -0.1 0.4], [0.4 -1.0; 1.4 0.2; 0.0 1.8], [0.9 -2.1; 3.0 0.45; -0.3 3.9]],
+        [[-0.3198524160951565 0.2321754364835435; 0.11095152116637734 0.017563979525230377; -0.26227727658646466 0.1261367982720072],
+         [-0.38347170168063693 0.37413280432613333; -0.14506639301532198 -0.008793853586284404; -0.23867232169368285 -0.06002682088724272],
+         [-0.44485135533120534 0.4985247463869645; -0.37312168633748405 -0.033551871124288424; -0.19846186397725707 -0.2266341211179432]]),
+      ("vector", [1e-4, -2e-4, 3e-4],
+        [[0.1, -0.2, 0.3], [0.5, 0.1, -0.9], [-2.0, 1.5, 0.4]],
+        [[-0.000809, 0.000718, -0.000627],
+         [-0.0015598504203559976, 0.0002336183361352762, 0.00023278773942154768],
+         [-0.0007499571327845881, -0.0004692753019311196, -8.280999530323462e-5]]),
+    )
+    st = Optimisers.setup(Adafactor(0.9; lambda = 0.1, d = 1.0), x)
+    for (g, x_torch) in zip(grads, want)
+      st, x = Optimisers.update(st, x, g)
+      @test x ≈ x_torch rtol=1e-12
+    end
+  end
+
+  @testset "low precision, $T" for T in (Float16, BFloat16)
+    # The state and the arithmetic are Float32:
+    st = Optimisers.setup(Adafactor(), ones(T, 4, 3))
+    @test eltype(st.state[1]) == eltype(st.state[2]) == Float32
+
+    # A Float16 gradient above 256 squares to Inf in Float16, which made the factored path NaN,
+    # and the vector path take no step at all:
+    @testset "size $sz" for sz in ((4,), (4, 3))
+      x = ones(T, sz)
+      _, x′ = Optimisers.update(Optimisers.setup(Adafactor(), x), x, fill(T(300), sz))
+      @test all(isfinite, x′)
+      @test all(<(1), x′)
+    end
+
+    # Summing a million squares in BFloat16 gave an rms of 0.91 instead of 1:
+    x = T.(randn(Random.MersenneTwister(0), Float32, 10^6))
+    @test only(Optimisers._rms(x)) ≈ sqrt(sum(abs2, Float64.(x)) / length(x)) rtol=1e-4
+  end
+
+  @testset "StaticArrays keep a static state" begin
+    for x in (@SVector(randn(3)), @SMatrix(randn(3, 4)))
+      st = Optimisers.setup(Adafactor(), x)
+      @test all(s -> s isa SArray, Base.front(st.state))
+      _, x′ = Optimisers.update(st, x, x)
+      @test x′ isa SArray
+    end
   end
 end
