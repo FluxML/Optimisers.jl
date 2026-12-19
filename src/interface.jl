@@ -28,10 +28,11 @@ Base.:(==)(a::Leaf, b::Leaf) = children(a) == children(b)
 
 function setup(rule::AbstractRule, model)
   rule = _prepare_rule(rule, model)
-  _setup_tree(Returns(rule), model)
+  _setup_tree(Returns(rule), nothing, model)
 end
 
-setup(f::Function, model) = _setup_tree((kp, x) -> _prepare_rule(_rule_for(f, kp, x), x), model)
+setup(f::Function, model) =
+  _setup_tree((kp, x) -> _prepare_rule(_rule_for(f, kp, x), x), KeyPath(), model)
 
 function _rule_for(f, kp, x)
   rule = f(kp, x)
@@ -40,9 +41,9 @@ function _rule_for(f, kp, x)
     "but for the parameter at $kp it returned $(sprint(show, rule; context = :limit => true))"))
 end
 
-function _setup_tree(f, model)
+function _setup_tree(f, kp, model)
   cache = IdDict()
-  tree = _setup(f, KeyPath(), model; cache)
+  tree = _setup(f, kp, model; cache)
   isempty(cache) && @warn "setup found no trainable parameters in this model"
   tree
 end
@@ -74,6 +75,8 @@ function _setup(f, kp, x; cache)
     end
   else
     ch = _trainable(x)
+    # A fixed rule needs no paths, so Dict keys need not be valid KeyPath components.
+    kp === nothing && return mapvalue(xᵢ -> _setup(f, nothing, xᵢ; cache), ch)
     mapvalue((kpᵢ, xᵢ) -> _setup(f, kpᵢ, xᵢ; cache), mapkey(c -> KeyPath(kp, c), ch), ch)
   end
 end
