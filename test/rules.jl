@@ -11,6 +11,7 @@ RULES = [
   AdaGrad(), AdaMax(), AdaDelta(), AMSGrad(), NAdam(),
   AdamW(), RAdam(), OAdam(), AdaBelief(), Lion(),
   MixedPrecision(Float64, Adam()),
+  AdaFactor(),
   # A few chained combinations:
   OptimiserChain(SignDecay(0.001), Adam(0.001)),
   OptimiserChain(ClipNorm(), Adam(0.001)),
@@ -189,6 +190,8 @@ end
               Adam(1e-2), RMSProp(1e-2), RMSProp(1e-2, centred = true), RAdam(1e-2), OAdam(1e-2), AdaGrad(1e-2), AdaDelta(0.9, 1e-5), NAdam(1e-2), AdaBelief(1e-2),
               # These weren't in Flux PR:
               Descent(1e-2), Momentum(1e-2), Nesterov(1e-2), AdamW(1e-2), AdaMax(1e-2), AMSGrad(1e-2),
+              # AdaFactor steps are relative to rms(w), so starting at w = 0 they need a larger ϵ₂ and η:
+              AdaFactor(1.0; epsilon = (nothing, 0.1)),
               ]
     # Our "model" is just a complex number
     model = (w = zeros(ComplexF64, 1),)
@@ -351,7 +354,10 @@ end
     "RMSProp(eta=0.001, rho=0.9, epsilon=1.0e-8, centred=true)"
   @test sprint(show, AdamW()) ==
     "AdamW(eta=0.001, beta=(0.9, 0.999), lambda=0.0, epsilon=1.0e-8, couple=true)"
+  @test sprint(show, AdaFactor()) ==
+    "AdaFactor(eta=0.01, beta2_decay=-0.8, epsilon=(nothing, 0.001), d=1.0, lambda=0.0)"
   # Muon's own is checked alongside its constructors, below.
+
 end
 
 @testset "centred RMSProp with constant gradient" begin
@@ -579,5 +585,54 @@ end
     end
     @test xs isa SMatrix{4, 3, Float64}
     @test xs ≈ x
+  end
+end
+
+@testset "AdaFactor" begin
+  @testset "constructors" begin
+    kw = (beta2_decay = -0.5, epsilon = (1e-30, 1e-3), d = 2.0, lambda = 0.01)
+    @test AdaFactor(0.1; kw...) === AdaFactor(; eta = 0.1, kw...)
+    @test AdaFactor() === AdaFactor(1e-2)
+    @test AdaFactor().epsilon === (nothing, 1e-3)  # `nothing` means eps of the element type
+    @test AdaFactor(1; d = 2).eta === 1.0  # numbers become floats
+    @test AdaFactor(1; d = 2).d === 2.0
+
+    @test_throws DomainError AdaFactor(-0.1)
+    @test_throws DomainError AdaFactor(beta2_decay = 0)
+    @test_throws DomainError AdaFactor(beta2_decay = 0.8)
+    @test_throws DomainError AdaFactor(d = 0)
+    @test_throws DomainError AdaFactor(epsilon = (-1e-30, 1e-3))
+    @test_throws DomainError AdaFactor(epsilon = (NaN, 1e-3))
+    @test_throws DomainError AdaFactor(epsilon = (nothing, -1.0))
+    @test_throws DomainError AdaFactor(epsilon = (Inf, 1e-3))
+    @test_throws DomainError AdaFactor(epsilon = (nothing, Inf))
+    @test_throws DomainError AdaFactor(epsilon = (nothing, NaN))
+
+    # `adjust` rebuilds the rule without the constructor, so it checks too:
+    @test Optimisers.adjust(AdaFactor(), 0.1) === AdaFactor(0.1)
+    @test Optimisers.adjust(AdaFactor(); d = 2.0) === AdaFactor(d = 2.0)
+    @test_throws DomainError Optimisers.adjust(AdaFactor(), -0.1)
+    @test_throws DomainError Optimisers.adjust(AdaFactor(); d = -1.0)
+    @test_throws DomainError Optimisers.adjust(AdaFactor(); beta2_decay = 0.5)
+    @test_throws DomainError Optimisers.adjust(AdaFactor(epsilon = (1e-30, 1e-3)); epsilon = (-1.0, 1e-3))
+    @test_throws DomainError Optimisers.adjust!(Optimisers.setup(AdaFactor(), rand(2, 2)); d = -1.0)
+
+    # As documented, `adjust!` cannot change ϵ₁ from `nothing` to a number:
+    @test_throws ArgumentError Optimisers.adjust!(Optimisers.setup(AdaFactor(), rand(2, 2)); epsilon = (1e-30, 1e-3))
+  end
+
+  @testset "first step is exact for a rank-1 gradient, size $(size(dx))" for dx in (
+      randn(5),                                                   # full V̂
+      randn(4) * randn(6)',                                       # factored
+      cat(randn(3) * randn(4)', randn(3) * randn(4)'; dims = 3),  # factored, one factorisation per slice
+    )
+    # On the first step β₂ = 0, so V̂ comes from this gradient alone. When G ⊙ G has rank 1,
+    # the row and column means rebuild it exactly, so U = G ./ |G| = sign.(G), rms(U) = 1 needs
+    # no clipping, and the whole step is α .* sign.(G):
+    x = randn(size(dx))
+    st, x′ = Optimisers.update(Optimisers.setup(AdaFactor(0.1), x), x, dx)
+    α = max(1e-3, sqrt(sum(abs2, x) / length(x))) * 0.1
+    @test x .- x′ ≈ α .* sign.(dx)
+    @test st.state[end] === 2  # the step counter stays an Int
   end
 end

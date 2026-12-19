@@ -26,7 +26,7 @@ include("nospecialize.jl")
 include("rules.jl")
 export Descent, Adam, Momentum, Nesterov, Rprop, RMSProp,
        AdaGrad, AdaMax, AdaDelta, AMSGrad, NAdam, AdamW, RAdam, OAdam, AdaBelief,
-       WeightDecay, SignDecay, ClipGrad, ClipNorm, OptimiserChain, Lion, Muon,
+       WeightDecay, SignDecay, ClipGrad, ClipNorm, OptimiserChain, Lion, Muon, AdaFactor,
        AccumGrad, MixedPrecision
 
 """
