@@ -289,10 +289,10 @@ end
   @test st.state ≈ [0.01]
 end
 
-@testset "NAdam matches the paper" begin
+@testset "NAdam matches a reference implementation" begin
   # https://github.com/FluxML/Optimisers.jl/issues/280
-  # Dozat's NAdam with constant momentum μ = β[1], and the second moment
-  # estimate v / (1 - β[2]^t) of Adam and of PyTorch's NAdam
+  # Dozat's NAdam with constant momentum μ = β[1] as in optax (not the paper's μ schedule),
+  # and the second moment estimate v / (1 - β[2]^t) of Adam and of PyTorch's NAdam
   function nadam_ref(x, grads; η, β, ϵ)
     x, m, v = copy(x), zero(x), zero(x)
     for (t, g) in enumerate(grads)
