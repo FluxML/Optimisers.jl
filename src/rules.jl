@@ -489,8 +489,14 @@ end
     NAdam(η = 0.001, β = (0.9, 0.999), ϵ = 1e-8)
     NAdam(; [eta, beta, epsilon])
 
-[NAdam](https://openreview.net/forum?id=OM0jvwB8jIp57ZJjtNEZ) is a Nesterov variant of Adam.
+[NAdam](https://openreview.net/forum?id=OM0jvwB8jIp57ZJjtNEZ) is a Nesterov variant of Adam,
+also described in [this CS229 report](https://cs229.stanford.edu/proj2015/054_report.pdf).
 Parameters don't need tuning.
+
+The second moment estimate is bias-corrected as in [`Adam`](@ref), `v_t / (1 - β2^t)`,
+unlike Algorithm 2 of the ICLR 2016 workshop paper linked above, which has an extra factor `β2`.
+The momentum coefficient is the constant `μ = β1`, as in optax, rather than the schedule
+`μ_t = β1 * (1 - 0.96^(t/250) / 2)` of the paper, which Keras and PyTorch use by default.
 
 # Parameters
 - Learning rate (`η == eta`): Amount by which gradients are discounted before updating
@@ -516,7 +522,7 @@ function apply!(o::NAdam, state, x::AbstractArray{T}, dx) where T
   @.. mt = β[1] * mt + (1 - β[1]) * dx
   @.. vt = β[2] * vt + (1 - β[2]) * abs2(dx)
   dx′ = @lazy (β[1] * mt / (1 - β[1] * βt[1]) + (1 - β[1]) * dx / (1 - βt[1])) /
-          (sqrt(vt * β[2] / (1 - βt[2])) + ϵ) * η
+          (sqrt(vt / (1 - βt[2])) + ϵ) * η
 
   return (mt, vt, _next_betas(βt, β)), dx′
 end
