@@ -855,9 +855,150 @@ function _newton_schulz(G::AbstractMatrix{T}, coefficients, steps::Int, epsilon)
   return X
 end
 
-_sumabs2(G) = sum(abs2, vec(G); dims = 1)
-_sumabs2(G::AbstractArray{<:Union{Float16, Complex{Float16}}}) =
-  sum(x -> abs2(convert(promote_type(eltype(G), Float32), x)), vec(G); dims = 1)  # avoids overflow and underflow
+# Squares in `opmath`, so that Float16 and BFloat16 neither overflow nor lose precision:
+_abs2_opmath(g) = abs2(convert(opmath(typeof(g)), g))
+_sumabs2(G) = sum(_abs2_opmath, vec(G); dims = 1)
+_sumabs2(G::Number) = _abs2_opmath(G)  # a broadcast over 0-dim arrays returns a scalar
+
+"""
+    Adafactor(η = 1e-2; beta2_decay = -0.8, epsilon = (nothing, 1e-3), d = 1.0, lambda = 0.0)
+    Adafactor(; [eta, beta2_decay, epsilon, d, lambda])
+
+[Adafactor](https://arxiv.org/abs/1804.04235) optimiser, following
+[PyTorch's `Adafactor`](https://docs.pytorch.org/docs/2.15/generated/torch.optim.Adafactor.html),
+which has no momentum.
+
+Like [`Adam`](@ref), it divides the gradient by the square root of a moving average `V̂` of
+its square. For a matrix, it stores only the averages of the square over each row and each
+column, which take memory proportional to `m + n` for an `(m, n)` matrix, and builds `V̂`
+from them. A vector keeps the full `V̂`, as in Adam.
+
+An array with more than two dimensions is treated as a batch of matrices: only the first two
+dimensions are factored, as PyTorch does with its last two. The saving is then smaller. For a
+convolution kernel of size `(3, 3, cin, cout)`, the state is `2/3` the size of Adam's.
+
+The state is kept in `Float32` for `Float16` and `BFloat16` parameters, and is real for
+complex ones. (With `β₂` close to one, a moving average stored in `BFloat16` would stop
+changing.)
+
+The step is relative to the size of the parameter `x`: it is `max(ϵ₂, rms(x)) * ρ`,
+where `ρ = min(η, 1 / sqrt(t))` at step `t`. The update is then scaled down when its root mean
+square exceeds `d`.
+
+# Parameters
+- Learning rate (`η == eta`): Not a step size, unlike for other rules. It is the largest
+                  allowed value of the relative step size `ρ`, and it multiplies the weight decay.
+                  This is PyTorch's `lr`. The paper uses `0.01` and does not apply weight decay.
+- Keyword `beta2_decay`: The exponent `τ < 0` in the decay `β₂ = 1 - t^τ` of the moving
+                  average `V̂`, which therefore approaches one during training.
+- Keyword `epsilon`: A tuple `(ϵ₁, ϵ₂)`. `ϵ₁` prevents division by zero, and defaults to
+                  `nothing`, meaning `eps` of the type the step is computed in, which is
+                  `eps(Float32)` for `Float16`, `BFloat16` and `Float32` parameters. (PyTorch
+                  uses `eps` of the parameters' own type.) `ϵ₂` is the smallest
+                  value of `rms(x)` used for the step, so that parameters starting at zero can move.
+                  Both must be finite, with `ϵ ≥ 0`.
+- Keyword `d`: Clipping threshold `d ≥ 1` for the root mean square of the update, as in
+                  PyTorch. The paper uses `d = 1`.
+- Keyword `lambda`: Decoupled weight decay `λ`, multiplied by `η`, as in [`AdamW`](@ref).
+
+!!! note
+    Changing `ϵ₁` with [`adjust!`](@ref Optimisers.adjust!) between `nothing` and a number
+    changes the type of the rule, which `adjust!` cannot do. Construct the rule with a
+    number to adjust it later.
+"""
+struct Adafactor{Teta,Ttau,Teps,Td,Tlambda} <: AbstractRule
+  eta::Teta
+  beta2_decay::Ttau
+  epsilon::Teps
+  d::Td
+  lambda::Tlambda
+end
+
+function Adafactor(η; beta2_decay = -0.8, epsilon = (nothing, 1e-3), d = 1.0, lambda = 0.0)
+  ϵ₁, ϵ₂ = epsilon
+  return _adafactor_checked(
+    Adafactor(
+      float(η), float(beta2_decay),
+      (isnothing(ϵ₁) ? nothing : float(ϵ₁), float(ϵ₂)),
+      float(d),
+      float(lambda)
+    )
+  )
+end
+
+Adafactor(; eta = 1e-2, beta2_decay = -0.8, epsilon = (nothing, 1e-3), d = 1.0, lambda = 0.0) =
+  Adafactor(eta; beta2_decay=beta2_decay, epsilon=epsilon, d=d, lambda=lambda)
+
+function _adafactor_checked(r::Adafactor)
+  _assert_positive_eta(r.eta)
+  _assert_domain(r.beta2_decay < 0, r.beta2_decay, "beta2_decay must be negative")
+  _assert_domain(r.d >= 1, r.d, "the clipping threshold d must be at least 1")
+  ϵ₁, ϵ₂ = r.epsilon
+  isnothing(ϵ₁) || _assert_domain((0 <= ϵ₁) & (ϵ₁ < Inf), ϵ₁,
+    "epsilon[1] must be finite, and cannot be negative")
+  _assert_domain((0 <= ϵ₂) & (ϵ₂ < Inf), ϵ₂, "epsilon[2] must be finite, and cannot be negative")
+  return r
+end
+
+function init(o::Adafactor, x::AbstractArray{T}) where T
+  S = real(opmath(T))
+  t = _state_scalar(x, 1)  # the step t, a device scalar under Reactant
+  ndims(x) < 2 && return (_adafactor_zeros(S, x), t)  # full V̂ for vectors
+  r = _adafactor_zeros(S, sum(x; dims = 2))  # R: mean of G² over dim 2, size (m, 1, …)
+  c = _adafactor_zeros(S, sum(x; dims = 1))  # C: mean of G² over dim 1, size (1, n, …)
+  return (r, c, t)
+end
+
+# Zeros of type S shaped like y. Unlike `similar` with sizes, `zero` keeps an SArray static.
+# Broadcasting `S` instead fails on Reactant arrays outside `@jit`:
+_adafactor_zeros(S, y) = eltype(y) === S ? zero(y) : fill!(similar(y, S), 0)
+
+adjust(r::Adafactor, eta::Real) = _adafactor_checked(_adjust(r, (; eta)))
+adjust(r::Adafactor; kw...) = _adafactor_checked(_adjust(r, NamedTuple(kw)))
+
+function apply!(o::Adafactor, state, x::AbstractArray{T}, dx) where T
+  S = real(opmath(T))
+  η, τ, d, λ, t = S(o.eta), S(o.beta2_decay), S(o.d), S(o.lambda), last(state)
+  ϵ₁ = isnothing(o.epsilon[1]) ? eps(S) : S(o.epsilon[1])
+  ϵ₂ = S(o.epsilon[2])
+
+  β₂ = 1 - S(t)^τ
+  ρ = min(η, 1 / sqrt(S(t)))
+  α = max.(ϵ₂, _rms(x)) * ρ
+
+  stats, V̂ = _adafactor_second_moment!(Base.front(state), dx, β₂, ϵ₁)
+
+  U = @. dx / max(sqrt(V̂), ϵ₁)
+
+  clip = max.(1, _rms(U) ./ d)
+  Û = @lazy U / clip
+  dx′ = @lazy α * Û + η * λ * x
+
+  return (stats..., _state_scalar(t, t + 1)), dx′
+end
+
+_rms(x) = sqrt.(_sumabs2(x) ./ length(x))
+
+function _adafactor_second_moment!((v,)::Tuple{AbstractArray}, dx, β, ϵ)
+  @.. v = β * v + (1 - β) * _abs2_opmath(dx)
+  return (v,), v
+end
+
+function _adafactor_second_moment!((r, c)::Tuple{AbstractArray,AbstractArray}, dx, β, ϵ)
+  # Squaring in opmath, as a Float16 gradient above 256 would square to Inf:
+  g = Broadcast.materialize(dx)  # dx can be lazy, as after ClipNorm in a chain
+  g²_rows = sum(_abs2_opmath, g; dims = 2) ./ size(g, 2)  # (m, 1, …)
+  g²_cols = sum(_abs2_opmath, g; dims = 1) ./ size(g, 1)  # (1, n, …)
+  @.. r = β * r + (1 - β) * g²_rows
+  @.. c = β * c + (1 - β) * g²_cols
+  denom = max.(sum(r; dims = 1) ./ size(r, 1), ϵ)           # max(1ₙᵀ·Rₜ, ϵ₁), (1, 1, …)
+  return (r, c), @lazy r * c / denom
+end
+
+function Base.show(io::IO, o::Adafactor)
+  print(io, "Adafactor(eta=$(o.eta), beta2_decay=$(o.beta2_decay), epsilon=$(o.epsilon), ",
+        "d=$(o.d), lambda=$(o.lambda))")
+end
 
 """
     WeightDecay(λ = 5e-4)
