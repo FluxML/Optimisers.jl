@@ -503,3 +503,23 @@ end
     @test eltype(p_ra) == BFloat16
     @test Float64.(Array(p_ra)) ≈ p_cpu rtol = 0.05
 end
+
+@testset "ReactantOptimiser forwards the Hessian: $name" for (name, opt) in (
+  ("AdaHessian", AdaHessian()),
+  ("OptimiserChain", OptimiserChain(ClipNorm(1.0), AdaHessian())),
+)
+  x = randn(Float32, 4, 3)
+  g = randn(Float32, 4, 3)
+  h = randn(Float32, 4, 3)
+
+  st_cpu = Optimisers.setup(opt, x)
+  st_cpu′, x_cpu′ = Optimisers.update(st_cpu, x, g, h)
+
+  x_ra = Reactant.to_rarray(x)
+  g_ra = Reactant.to_rarray(g)
+  h_ra = Reactant.to_rarray(h)
+  st_ra = Optimisers.setup(Optimisers.make_reactant_compatible(opt), x_ra)
+  st_ra′, x_ra′ = Reactant.@jit Optimisers.update(st_ra, x_ra, g_ra, h_ra)
+
+  @test Array(x_ra′) ≈ x_cpu′
+end
