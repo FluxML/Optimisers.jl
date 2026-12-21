@@ -2,6 +2,7 @@ using Optimisers
 using ChainRulesCore, Functors, StaticArrays, Zygote
 using LinearAlgebra, Statistics, Test, Random
 using BFloat16s: BFloat16
+import ForwardDiff
 
 Random.seed!(1)
 
@@ -12,6 +13,7 @@ RULES = [
   AdamW(), RAdam(), OAdam(), AdaBelief(), Lion(),
   MixedPrecision(Float64, Adam()),
   Adafactor(),
+  AdaHessian(),
   # A few chained combinations:
   OptimiserChain(SignDecay(0.001), Adam(0.001)),
   OptimiserChain(ClipNorm(), Adam(0.001)),
@@ -713,5 +715,121 @@ end
       _, x′ = Optimisers.update(st, x, x)
       @test x′ isa SArray
     end
+  end
+end
+
+@testset "AdaHessian" begin
+  @testset "constructors" begin
+    kw = (beta = (0.8, 0.99), epsilon = 1e-6, k = 0.5, lambda = 0.01)
+    @test AdaHessian(0.1; kw...) == AdaHessian(; eta = 0.1, kw...)
+    @test AdaHessian().eta == 0.15  # the authors' default
+    @test Optimisers.adjust(AdaHessian(), 0.3).eta == 0.3
+    @test Optimisers.adjust(AdaHessian(); k = 0.5).k == 0.5
+    @test_throws DomainError AdaHessian(-0.1)
+    @test_throws DomainError AdaHessian(beta = (0.9, 1.0))
+    @test_throws DomainError AdaHessian(epsilon = -1)
+    @test_throws DomainError AdaHessian(k = 2)
+    @test_throws DomainError Optimisers.adjust(AdaHessian(); k = -1)
+    @test_throws ArgumentError AdaHessian(beta = (0.9, 0.99, 0.9))
+    @test sprint(show, AdaHessian()) ==
+      "AdaHessian(eta=0.15, beta=(0.9, 0.999), epsilon=0.0001, k=1.0, lambda=0.0)"
+  end
+
+  @testset "needs Hessian-vector products" begin
+    x = randn(3)
+    st = Optimisers.setup(AdaHessian(), x)
+    @test_throws ArgumentError Optimisers.update(st, x, x)
+    # A leaf of `nothing` is an error too, as a zero Hessian gives steps of η * m̂ / ϵ:
+    m = (a = randn(3), b = randn(2))
+    st = Optimisers.setup(AdaHessian(), m)
+    @test_throws ArgumentError Optimisers.update(st, m, m, (a = m.a, b = nothing))
+    # Zeros can be passed explicitly:
+    _, m′ = Optimisers.update(st, m, m, (a = m.a, b = zero(m.b)))
+    @test m.b .- m′.b ≈ 0.15 .* m.b ./ 1e-4
+    # A parameter without a gradient takes no step, and needs no Hessian:
+    _, m′ = Optimisers.update(st, m, (a = m.a, b = nothing), (a = m.a, b = nothing))
+    @test m′.b == m.b
+  end
+
+  @testset "a convolutional kernel of size $sz keeps a small second moment" for (sz, dims) in (
+      ((3, 3, 2, 4), (1, 2)),  # Conv
+      ((5, 2, 4), 1),          # Conv1D, which torch_optimizer does not accept
+    )
+    x = randn(sz)
+    st = Optimisers.setup(AdaHessian(), x)
+    @test size(st.state[1]) == size(x)
+    @test size(st.state[2]) == size(sum(x; dims))
+    Hz = randn(size(x))
+    st, _ = Optimisers.update(st, x, x, Hz)
+    @test st.state[2] ≈ 0.001 .* mean(abs, Hz; dims) .^ 2
+  end
+
+  # Reference values from torch_optimizer.Adahessian 0.3 with torch 2.16 in Float64, for
+  # lr = 0.1 and weight_decay = 0.05, over 3 steps. The loss sum(a .* x.^2 / 2 + c .* x.^4 / 12)
+  # has a diagonal Hessian, so |H z| = a + c x² whatever the random z. PyTorch's conv kernel
+  # (cout, cin, kh, kw) = (2, 1, 2, 2) is Julia's (kw, kh, cin, cout) = (2, 2, 1, 2), in the
+  # same memory order, and its spatial average covers the Hessian varying within the kernel.
+  @testset "matches PyTorch over 3 steps, k = $k, $name" for (k, name, sz, want) in (
+      (1.0, "vector", (3,), [-0.250305076849226, -1.2741401254986737, -0.3423773646364311]),
+      (1.0, "matrix", (3, 2), [-0.250305076849226, -1.2741401254986737, -0.3423773646364311,
+        1.0070547006174329, 0.8619856897302, -0.4666922419643689]),
+      (1.0, "conv", (2, 2, 1, 2), [0.4874370465134195, -0.9423145514400222, -0.8905679574239559,
+        0.44672191366003244, 1.1783518197248857, 0.1857487830277119, -1.0073729078882572,
+        -0.6964065333123561]),
+      (0.5, "vector", (3,), [-0.26852997347377694, -1.0950360128725076, -0.3282798250736719]),
+      (0.5, "matrix", (3, 2), [-0.26852997347377694, -1.0950360128725076, -0.3282798250736719,
+        0.8621367288686996, 0.7448860158247842, -0.403805604168093]),
+      (0.5, "conv", (2, 2, 1, 2), [0.4680747876009725, -0.8511302272358344, -0.7863567359456564,
+        0.4030002792766048, 0.9918433337120623, 0.15866023966105286, -0.7933524600594911,
+        -0.5380584294022119]),
+    )
+    i = reshape(0.0:prod(sz)-1, sz)
+    x = @. cos(1.3i + 0.3 * length(name)) * 1.5
+    a, c = @.(0.5 + 0.25i), @.(1 + 0.5sin(i))
+    st = Optimisers.setup(AdaHessian(0.1; lambda = 0.05, k), x)
+    for _ in 1:3
+      g = @. a * x + c * x^3 / 3
+      z = rand((-1.0, 1.0), sz)
+      st, x = Optimisers.update!(st, x, g, @. (a + c * x^2) * z)
+    end
+    @test vec(x) ≈ want rtol=1e-12
+  end
+
+  @testset "the docstring's example" begin
+    model = (w = randn(3, 2), b = randn(3), k = randn(2, 2, 1, 2), σ = tanh)
+    loss(m) = sum(abs2, m.w) * sum(m.b) / 2 + sum(m.w .* m.b) + sum(m.k .^ 4) / 12
+    st = Optimisers.setup(AdaHessian(), model)
+
+    flat, re = destructure(model)
+    z = rand((-1, 1), length(flat))
+    Hz = ForwardDiff.derivative(t -> Zygote.gradient(p -> loss(re(p)), flat .+ t .* z)[1], 0.0)
+    H = Zygote.hessian(p -> loss(re(p)), flat)
+    @test Hz ≈ H * z
+    grad = Zygote.gradient(loss, model)[1]
+    st, model′ = Optimisers.update(st, model, grad, re(Hz))
+    @test model′.σ === tanh
+    @test model′.k != model.k
+    @test size(st.k.state[2]) == (1, 1, 1, 2)
+  end
+
+  @testset "in a chain, the Hessian is passed on" begin
+    x, g, Hz = randn(4), [30.0, -40.0, 0.0, 0.0], randn(4)  # norm(g) = 50, so ClipNorm acts
+    _, x1 = Optimisers.update(Optimisers.setup(OptimiserChain(ClipNorm(1.0), AdaHessian()), x), x, g, Hz)
+    _, x2 = Optimisers.update(Optimisers.setup(AdaHessian(), x), x, g ./ 50, Hz)
+    @test x1 ≈ x2
+  end
+
+  @testset "element type $T" for T in (Float16, Float32)
+    x = T.(randn(3, 4))
+    st, x′ = Optimisers.update(Optimisers.setup(AdaHessian(), x), x, x, x)
+    @test eltype(x′) == T
+    @test eltype(st.state[2]) == T
+    @test all(isfinite, x′)
+  end
+
+  @testset "StaticArrays" begin
+    x = @SVector randn(3)
+    st, x′ = Optimisers.update(Optimisers.setup(AdaHessian(), x), x, x, x)
+    @test x′ isa SArray
   end
 end

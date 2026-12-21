@@ -198,6 +198,27 @@ end
     @test Array(p_ra) ≈ p_cpu rtol=1e-6
 end
 
+@testset "AdaHessian parity with CPU, compiled once, size $sz" for sz in ((7,), (6, 4), (3, 3, 2, 4))
+    rng = Random.MersenneTwister(0)
+    p = randn(rng, sz)
+    grads = [(randn(rng, sz), randn(rng, sz)) for _ in 1:4]  # (gradient, Hessian-vector product)
+    opt = AdaHessian(0.1; lambda = 0.1)
+
+    st_cpu, p_cpu = Optimisers.setup(opt, p), copy(p)
+    for (g, h) in grads
+        st_cpu, p_cpu = Optimisers.update(st_cpu, p_cpu, g, h)
+    end
+
+    ra = Reactant.to_rarray
+    p_ra = ra(copy(p))
+    st_ra = Optimisers.setup(opt, p_ra)
+    step! = Reactant.@compile Optimisers.update!(st_ra, p_ra, ra(grads[1][1]), ra(grads[1][2]))
+    for (g, h) in grads
+        st_ra, p_ra = step!(st_ra, p_ra, ra(g), ra(h))
+    end
+    @test Array(p_ra) ≈ p_cpu rtol=1e-6
+end
+
 @testset "AccumGrad" begin
     opt = OptimiserChain(AccumGrad(2), Descent(1.0))
     opt_ra = Reactant.to_rarray(opt; track_numbers=Number)
