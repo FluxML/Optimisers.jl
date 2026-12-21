@@ -788,6 +788,9 @@ end
     # A parameter without a gradient takes no step, and needs no Hessian:
     _, m′ = Optimisers.update(st, m, (a = m.a, b = nothing), (a = m.a, b = nothing))
     @test m′.b == m.b
+    # A parameter without a gradient takes no step, even when an HVP is present:
+    _, m′ = Optimisers.update(st, m, (a = m.a, b = nothing), (a = m.a, b = randn(2)))
+    @test m′.b == m.b
   end
 
   @testset "a convolutional kernel of size $sz keeps a small second moment" for (sz, dims) in (

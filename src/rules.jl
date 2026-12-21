@@ -1096,6 +1096,9 @@ apply!(o::AdaHessian, state, x::AbstractArray, dx, hvp::Zero) = throw(ArgumentEr
   "AdaHessian got a gradient but no Hessian-vector product for a parameter of size " *
   "$(size(x)). To pass a zero Hessian, pass zeros, but note that the step is then η * m̂ / ϵ"))
 
+apply!(o::AdaHessian, state, x::AbstractArray, dx::Zero, hvp) = state, dx
+apply!(o::AdaHessian, state, x::AbstractArray, dx::Zero, hvp::Zero) = state, dx 
+
 function apply!(o::AdaHessian, state, x::AbstractArray{T}, dx, hvp) where T
   S = opmath(T)
   η, β, ϵ, k, λ = S(o.eta), S.(o.beta), _eps(T, o.epsilon), real(S)(o.k), S(o.lambda)
