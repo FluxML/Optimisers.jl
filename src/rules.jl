@@ -1008,7 +1008,7 @@ end
 follows [`Adam`](@ref) but replaces the square of the gradient by the square of an estimate
 of the Hessian's diagonal. This follows [`torch_optimizer.Adahessian`](https://github.com/jettify/pytorch-optimizer).
 
-This rule a tree of Hessian-vector products `H * z` (with a random
+This rule needs a tree of Hessian-vector products `H * z` (with a random
 vector `z` of `±1` entries), passed after the gradient:
 `Optimisers.update!(state, model, grad, hvp)`. The rule uses `abs.(H * z)`, which is the
 absolute value of Hutchinson's estimate `z .* (H * z)` of the diagonal of `H`, so either can be
@@ -1023,7 +1023,7 @@ For an array with three or more dimensions, such as the kernel of a convolutiona
 estimate is averaged over all but the last two dimensions, the spatial ones, so that a
 `(3, 3, cin, cout)` kernel keeps a second moment of size `(1, 1, cin, cout)`. Vectors and
 matrices are not averaged. (`torch_optimizer` averages 4-dimensional arrays only, over their
-last two dimensions in PyTorch's layout, and fails for 3 or 5 dimensions.
+last two dimensions in PyTorch's layout, and fails for 3 or 5 dimensions).
 
 This package does not compute `H * z`, which needs differentiating the gradient.
 For example, it can be done with ForwardDiff over Zygote on the flattened parameters:
