@@ -51,13 +51,13 @@ loghvp(o; rng = Random.default_rng()) = (f, model) -> begin
   y, dxs = Zygote.withgradient(f, model)
   push!(get!(() -> Float32[], LOG, name(o)), y)
   flat, re = Optimisers.destructure(model)
-  T = eltype(flat)
-  z = rand(rng, (T(-1), T(1)), length(flat))
+  R = real(eltype(flat))
+  z = rand(rng, (R(-1), R(1)), length(flat))
   Hz = ForwardDiff.derivative(
     t -> Zygote.gradient(p -> f(re(p)), flat .+ t .* z)[1],
-    zero(T),
+    zero(R),
   )
-  dxs[1], re(Hz)  # save the loss, return (grad, h)
+  dxs[1], re(Hz)
 end
 
 # For gradient-based testsets:
@@ -232,6 +232,7 @@ end
               Descent(1e-2), Momentum(1e-2), Nesterov(1e-2), AdamW(1e-2), AdaMax(1e-2), AMSGrad(1e-2),
               # Adafactor steps are relative to rms(w), so starting at w = 0 they need a larger ϵ₂ and η:
               Adafactor(1.0; epsilon = (nothing, 0.1)),
+              AdaHessian(1e-2),
               ]
     # Our "model" is just a complex number
     model = (w = zeros(ComplexF64, 1),)
@@ -251,8 +252,8 @@ end
     # Train for 10 iterations, enforcing that loss is monotonically decreasing
     last_loss = Inf
     for idx in 1:10
-      grads = loggradient(opt)(loss, model)
-      state, model = Optimisers.update!(state, model, grads...)
+      args = step_args(opt, loss, model)
+      state, model = Optimisers.update!(state, model, args...)
       opt isa Union{Momentum, Nesterov} && idx > 8 && continue  # these are very flat at the end
       @test loss(model) < last_loss
       last_loss = loss(model)
@@ -268,8 +269,8 @@ end
     end
     last_loss = Inf
     for idx in 1:10
-      grads = gradient(static_loss, static_model)
-      static_state, static_model = Optimisers.update!(static_state, static_model, grads...)
+      args = step_args(opt, static_loss, static_model)
+      static_state, static_model = Optimisers.update!(static_state, static_model, args...)
       opt isa Union{Momentum, Nesterov} && idx > 8 && continue
       @test static_loss(static_model) < last_loss
       last_loss = static_loss(static_model)
