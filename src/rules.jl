@@ -1436,9 +1436,9 @@ function init(o::MixedPrecision{T}, x::AbstractArray) where T
   return (xT, init(o.rule, xT))
 end
 
-function apply!(o::MixedPrecision{T}, state, x, dx) where T
+function apply!(o::MixedPrecision{T}, state, x, dx, dxs...) where T
   xT, st = state
-  st′, dx′ = apply!(o.rule, st, xT, dx)
+  st′, dx′ = apply!(o.rule, st, xT, dx, dxs...)
   xT = subtract!(xT, dx′)
   if maywrite(x)
     x .= xT

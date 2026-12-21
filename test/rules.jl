@@ -505,6 +505,14 @@ end
   @test opt2 isa MixedPrecision{Float64, <:Adam}
 
   @test_throws ArgumentError OptimiserChain(MixedPrecision(Adam()))
+
+  @testset "MixedPrecision forwards the Hessian" begin
+    x, g, Hz = Float16.(randn(4)), Float16.(randn(4)), Float16.(randn(4))
+    st = Optimisers.setup(MixedPrecision(Float32, AdaHessian()), x)
+    st, x′ = Optimisers.update(st, x, g, Hz)
+    @test eltype(x′) == Float16
+    @test all(isfinite, x′)
+  end
 end
 
 @testset "Muon" begin
