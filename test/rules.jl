@@ -13,7 +13,6 @@ RULES = [
   AdamW(), RAdam(), OAdam(), AdaBelief(), Lion(),
   MixedPrecision(Float64, Adam()),
   Adafactor(),
-  AdaHessian(),
   # A few chained combinations:
   OptimiserChain(SignDecay(0.001), Adam(0.001)),
   OptimiserChain(ClipNorm(), Adam(0.001)),
@@ -25,6 +24,16 @@ RULES = [
 
 # Rules which accept only matrices, used where every parameter is a matrix:
 MATRIX_RULES = [Muon(), OptimiserChain(ClipNorm(), Muon(nesterov = false))]
+
+# Rules which require second-order information (e.g. Hessian diagonal / HVP):
+SECOND_ORDER_RULES = [
+  AdaHessian(),
+  OptimiserChain(ClipNorm(), AdaHessian()),
+]
+
+# Utils for testing second-order rules in the main testset
+is_second_order(o) = o isa AdaHessian
+is_second_order(o::OptimiserChain) = any(is_second_order, o.opts)
 
 name(o) = typeof(o).name.name  # just for printing testset headings
 name(o::OptimiserChain) = join(name.(o.opts), " → ")
@@ -38,9 +47,34 @@ loggradient(o) = (f, xs...) -> begin
   dxs  # save the loss, return the gradient
 end
 
+loghvp(o; rng = Random.default_rng()) = (f, model) -> begin
+  y, dxs = Zygote.withgradient(f, model)
+  push!(get!(() -> Float32[], LOG, name(o)), y)
+  flat, re = Optimisers.destructure(model)
+  T = eltype(flat)
+  z = rand(rng, (T(-1), T(1)), length(flat))
+  Hz = ForwardDiff.derivative(
+    t -> Zygote.gradient(p -> f(re(p)), flat .+ t .* z)[1],
+    zero(T),
+  )
+  dxs[1], re(Hz)  # save the loss, return (grad, h)
+end
+
+# For gradient-based testsets:
+function step_args(o, f, x)
+  if is_second_order(o)
+    return loghvp(o)(f, x)          # returns (g, h)
+  else
+    return loggradient(o)(f, x)     # returns (g,)
+  end
+end
+
+# For synthetic/array testsets
+dummy_args(o, g) = is_second_order(o) ? (g, g) : (g,)
+
 @testset "independence" begin
   empty!(LOG)
-  @testset "$(name(o))" for o in [RULES; MATRIX_RULES]
+  @testset "$(name(o))" for o in [RULES; MATRIX_RULES; SECOND_ORDER_RULES]
     w = randn(10, 10)
     w′ = randn(10, 10)
     iloss(x, w, w′) = mean((w*x .- w′*x) .^ 2)
@@ -48,8 +82,8 @@ end
     st = Optimisers.setup(o, w)
     for t = 1:10^5
       x = rand(10, 20)
-      gs = loggradient(o)(w -> iloss(x, w, w′), w)
-      st, w = Optimisers.update!(st, w, gs...)
+      args = step_args(o, w -> iloss(x, w, w′), w)
+      st, w = Optimisers.update!(st, w, args...)
     end
     @test iloss(rand(10, 10), w, w′) < 0.01
   end
@@ -57,12 +91,12 @@ end
 
 @testset "simple sum" begin
   empty!(LOG)
-  @testset "$(name(o))" for o in [RULES; MATRIX_RULES]
+  @testset "$(name(o))" for o in [RULES; MATRIX_RULES; SECOND_ORDER_RULES]
     m = shuffle!(reshape(1:64, 8, 8) .+ 0.0)
     s = Optimisers.setup(o, m)
     for _ in 1:10^5
-      g = loggradient(o)(x -> sum(abs2, x + x'), m)[1]
-      s, m = Optimisers.update!(s, m, g)
+      args = step_args(o, x -> sum(abs2, x + x'), m)
+      s, m = Optimisers.update!(s, m, args...)
     end
     @test sum(m) < sum(1:64)
     if sum(m) < 1
@@ -76,15 +110,15 @@ end
 
 @testset "original" begin
   empty!(LOG)
-  @testset "$(name(o))" for o in [RULES; MATRIX_RULES]
+  @testset "$(name(o))" for o in [RULES; MATRIX_RULES; SECOND_ORDER_RULES]
     w′ = (α = rand(3, 3), β = rand(3, 3))
     w = (α = 5rand(3, 3), β = rand(3, 3))
     st = Optimisers.setup(o, w)
     loss(x, y) = mean((x.α .* x.β .- y.α .* y.β) .^ 2)
     @test loss(w, w′) > 1
     for i = 1:10^4
-      gs = loggradient(o)(x -> loss(x, w′), w)
-      st, w = Optimisers.update(st, w, gs...)
+      args = step_args(o, x -> loss(x, w′), w)
+      st, w = Optimisers.update(st, w, args...)
     end
     @test loss(w, w′) < 0.001
   end
@@ -92,7 +126,7 @@ end
 
 @testset "StaticArrays" begin
   empty!(LOG)
-  @testset "$(name(o))" for o in RULES
+  @testset "$(name(o))" for o in [RULES; SECOND_ORDER_RULES]
     W1 = @SMatrix randn(10, 10)
     b1 = @SVector randn(10)
     W2 = @SMatrix randn(10, 10)
@@ -105,8 +139,8 @@ end
     @test s_loss(model, x, y) > 10
     state = Optimisers.setup(o, model)
     for t = 1:10^3
-      g = loggradient(o)(m -> s_loss(m, x, y), model)[1]
-      state, model = Optimisers.update!(state, model, g)
+      args = step_args(o, m -> s_loss(m, x, y), model)
+      state, model = Optimisers.update!(state, model, args...)
     end
     if o isa Descent
       @show name(o) s_loss(model, x, y)
@@ -118,22 +152,22 @@ end
 end
 
 @testset "element types" begin
-  @testset "$(name(o))" for o in RULES
+  @testset "$(name(o))" for o in [RULES; SECOND_ORDER_RULES]
     marray = (Float32[1,2], Float64[3,4], Float16[5,6])
     types = map(eltype, marray)
 
     # This is a weak test, as it copies & then does `update!`
-    uparray = Optimisers.update(Optimisers.setup(o, marray), marray, marray)[2]
+    uparray = Optimisers.update(Optimisers.setup(o, marray), marray, dummy_args(o, marray)...)[2]
     @test map(eltype, uparray) == types
 
     # Static version is truly out-of-place:
     mstatic = (SA{Float32}[1,2], SA{Float64}[3,4]) # , SA{Float16}[5,6])  with Float16, all fail
-    upstatic = Optimisers.update(Optimisers.setup(o, mstatic), mstatic, mstatic)[2]
+    upstatic = Optimisers.update(Optimisers.setup(o, mstatic), mstatic, dummy_args(o, mstatic)...)[2]
     @test map(eltype, upstatic) == types[1:2]
     @test upstatic[1] isa SVector
 
     # With ordinary Array gradient, what happens? Not so important!
-    upstatic2 = Optimisers.update(Optimisers.setup(o, mstatic), mstatic, marray[1:2])[2]
+    upstatic2 = Optimisers.update(Optimisers.setup(o, mstatic), mstatic, dummy_args(o, marray[1:2])...)[2]
     # @test map(eltype, upstatic2) == types[1:2]  # same information
     if upstatic2[1] isa SVector
       @test upstatic2[1] isa SVector
@@ -144,25 +178,29 @@ end
 end
 
 @testset "gradient types" begin
-  @testset "$(name(o))" for o in [RULES; MATRIX_RULES]
+  @testset "$(name(o))" for o in [RULES; MATRIX_RULES; SECOND_ORDER_RULES]
     x = (a = ones(2,2), b = transpose(ones(2,2)))
     s = Optimisers.setup(o, x)
 
-    _, x1 = Optimisers.update(s, x, (a = [1 2; 3 4], b = nothing))
+    g1 = (a = [1 2; 3 4], b = nothing)
+    _, x1 = Optimisers.update(s, x, dummy_args(o, g1)...)
     @test x1.a != ones(2,2)
     @test x1.b == ones(2,2)
 
-    _, xfill = Optimisers.update(s, x, (a = Zygote.Fill(2.0,2,2), b = Zygote.Fill(true,2,2)))
+    gfill = (a = Zygote.Fill(2.0,2,2), b = Zygote.Fill(true,2,2))
+    _, xfill = Optimisers.update(s, x, dummy_args(o, gfill)...)
     @test xfill.a != ones(2,2)
     @test xfill.b != ones(2,2)
 
     bc = Optimisers.@lazy 1 + log([2 3; 4 5]) / 6
-    _, xbc = Optimisers.update(s, x, (a = bc, b = bc))
+    gbc = (a = bc, b = bc)
+    _, xbc = Optimisers.update(s, x, dummy_args(o, gbc)...)
     @test xbc.a != ones(2,2)
     @test xbc.b != ones(2,2)
 
     th = ChainRulesCore.@thunk @. 1 + log([2 3; 4 5]) / 6
-    _, xth = Optimisers.update(s, x, (a = bc, b = bc))
+    gth = (a = bc, b = bc)
+    _, xth = Optimisers.update(s, x, dummy_args(o, gth)...)
     @test xth.a != ones(2,2)
     @test xth.b != ones(2,2)
   end
@@ -170,7 +208,7 @@ end
 
 @testset "mutation check" begin
   # If @lazy captures a matrix which is later mutated, the results won't agree here:
-  @testset "$(name(o))" for o in RULES
+  @testset "$(name(o))" for o in [RULES; SECOND_ORDER_RULES]
     model = Float64.(rand(Int8, 8))
     s_model = SVector{8}(model)
     grads = [Float64.(rand(Int8, 8)) for t in 1:13]
@@ -178,8 +216,8 @@ end
     state = Optimisers.setup(o, model)
     s_state = Optimisers.setup(o, s_model)
     for t in 1:13
-      state, model = Optimisers.update!(state, model, grads[t])
-      s_state, s_model = Optimisers.update!(s_state, s_model, s_grads[t])
+      state, model = Optimisers.update!(state, model, dummy_args(o, grads[t])...)
+      s_state, s_model = Optimisers.update!(s_state, s_model, dummy_args(o, s_grads[t])...)
     end
     @test model == s_model
   end
@@ -817,19 +855,5 @@ end
     _, x1 = Optimisers.update(Optimisers.setup(OptimiserChain(ClipNorm(1.0), AdaHessian()), x), x, g, Hz)
     _, x2 = Optimisers.update(Optimisers.setup(AdaHessian(), x), x, g ./ 50, Hz)
     @test x1 ≈ x2
-  end
-
-  @testset "element type $T" for T in (Float16, Float32)
-    x = T.(randn(3, 4))
-    st, x′ = Optimisers.update(Optimisers.setup(AdaHessian(), x), x, x, x)
-    @test eltype(x′) == T
-    @test eltype(st.state[2]) == T
-    @test all(isfinite, x′)
-  end
-
-  @testset "StaticArrays" begin
-    x = @SVector randn(3)
-    st, x′ = Optimisers.update(Optimisers.setup(AdaHessian(), x), x, x, x)
-    @test x′ isa SArray
   end
 end
