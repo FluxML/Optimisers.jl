@@ -1001,6 +1001,131 @@ function Base.show(io::IO, o::Adafactor)
 end
 
 """
+    AdaHessian(η = 0.15; beta = (0.9, 0.999), epsilon = 1e-4, k = 1, lambda = 0.0)
+    AdaHessian(; [eta, beta, epsilon, k, lambda])
+
+[AdaHessian](https://arxiv.org/abs/2006.00719) optimiser, a second-order method that
+follows [`Adam`](@ref) but replaces the square of the gradient by the square of an estimate
+of the Hessian's diagonal. This follows [`torch_optimizer.Adahessian`](https://github.com/jettify/pytorch-optimizer).
+
+This rule needs a tree of Hessian-vector products `H * z` (with a random
+vector `z` of `±1` entries), passed after the gradient:
+`Optimisers.update!(state, model, grad, hvp)`. The rule uses `abs.(H * z)`, which is the
+absolute value of Hutchinson's estimate `z .* (H * z)` of the diagonal of `H`, so either can be
+passed. Every parameter with a gradient needs one: a leaf of `nothing` is an error.
+
+Where the Hessian's diagonal is zero, the second moment stays zero and, for `k > 0`, the
+step is `η * m̂ / ϵ`, which is `1500` times the moving average `m̂` of the gradient with the
+default `η` and `ϵ`. This happens for a parameter in which the loss is linear.
+[`freeze!`](@ref Optimisers.freeze!) such parameters, or train them with another rule.
+
+For an array with three or more dimensions, such as the kernel of a convolutional layer, the
+estimate is averaged over all but the last two dimensions, the spatial ones, so that a
+`(3, 3, cin, cout)` kernel keeps a second moment of size `(1, 1, cin, cout)`. Vectors and
+matrices are not averaged. (`torch_optimizer` averages 4-dimensional arrays only, over their
+last two dimensions in PyTorch's layout, and fails for 3 or 5 dimensions).
+
+This package does not compute `H * z`, which needs differentiating the gradient.
+For example, it can be done with ForwardDiff over Zygote on the flattened parameters:
+
+```julia
+flat, re = destructure(model)
+z = rand((-1.0, 1.0), length(flat))
+Hz = ForwardDiff.derivative(t -> Zygote.gradient(p -> loss(re(p)), flat .+ t .* z)[1], 0.0)
+grad = Zygote.gradient(loss, model)[1]
+state, model = Optimisers.update!(state, model, grad, re(Hz))
+```
+
+Each step then costs about two gradients.
+
+# Parameters
+- Learning rate (`η == eta`): Amount by which the update is scaled. The default is the
+                  authors' default.
+- Keyword `beta`: Exponential decay `(β₁, β₂)` of the moving averages of the gradient and of
+                  the square of the Hessian's diagonal, each with `0 ≤ β < 1`.
+- Keyword `epsilon`: Constant `ϵ ≥ 0` added to the denominator.
+- Keyword `k`: The Hessian power `0 ≤ k ≤ 1`, the exponent of the root mean square of the
+                  Hessian's diagonal in the denominator. `k = 0` gives momentum SGD with
+                  learning rate `η / (1 + ϵ)`. The paper and the authors' code use `k = 1`,
+                  while `torch_optimizer.Adahessian` defaults to `0.5`.
+- Keyword `lambda`: Decoupled weight decay `λ`, multiplied by `η`, as in [`AdamW`](@ref).
+"""
+struct AdaHessian{Teta,Tbeta<:Tuple,Teps,Tk,Tlambda} <: AbstractRule
+  eta::Teta
+  beta::Tbeta
+  epsilon::Teps
+  k::Tk
+  lambda::Tlambda
+end
+
+AdaHessian(η; beta = (0.9, 0.999), epsilon = 1e-4, k = 1, lambda = 0.0) =
+  _adahessian_checked(AdaHessian(float(η), float.(beta), float(epsilon), float(k), float(lambda)))
+
+AdaHessian(; eta = 0.15, beta = (0.9, 0.999), epsilon = 1e-4, k = 1, lambda = 0.0) =
+  AdaHessian(eta; beta, epsilon, k, lambda)
+
+function _adahessian_checked(r::AdaHessian)
+  _assert_positive_eta(r.eta)
+  length(r.beta) == 2 || throw(ArgumentError("AdaHessian needs two betas, got $(r.beta)"))
+  for β in r.beta
+    _assert_domain((0 <= β) & (β < 1), β, "each beta must satisfy 0 ≤ β < 1")
+  end
+  _assert_domain((0 <= r.epsilon) & (r.epsilon < Inf), r.epsilon,
+    "epsilon must be finite, and cannot be negative")
+  _assert_domain((0 <= r.k) & (r.k <= 1), r.k, "the Hessian power k must satisfy 0 ≤ k ≤ 1")
+  return r
+end
+
+adjust(r::AdaHessian, eta::Real) = _adahessian_checked(_adjust(r, (; eta)))
+adjust(r::AdaHessian; kw...) = _adahessian_checked(_adjust(r, NamedTuple(kw)))
+
+# The dimensions averaged over, as for the spatial dimensions of a convolutional kernel:
+_adahessian_dims(x) = ntuple(identity, max(ndims(x) - 2, 0))
+
+function init(o::AdaHessian, x::AbstractArray)
+  v = ndims(x) < 3 ? zero(x) : zero(sum(x; dims = _adahessian_dims(x)))
+  return (zero(x), v, _init_betas(x, o.beta))
+end
+
+apply!(o::AdaHessian, state, x::AbstractArray, dx) = throw(ArgumentError(
+  "AdaHessian needs a tree of Hessian-vector products after the gradient, " *
+  "as in `Optimisers.update!(state, model, grad, hvp)`"))
+
+# Taking a missing leaf as zero would give steps of η * m̂ / ϵ, see the docstring:
+apply!(o::AdaHessian, state, x::AbstractArray, dx, hvp::Zero) = throw(ArgumentError(
+  "AdaHessian got a gradient but no Hessian-vector product for a parameter of size " *
+  "$(size(x)). To pass a zero Hessian, pass zeros, but note that the step is then η * m̂ / ϵ"))
+
+apply!(o::AdaHessian, state, x::AbstractArray, dx::Zero, hvp) = state, dx
+apply!(o::AdaHessian, state, x::AbstractArray, dx::Zero, hvp::Zero) = state, dx 
+
+function apply!(o::AdaHessian, state, x::AbstractArray{T}, dx, hvp) where T
+  S = opmath(T)
+  η, β, ϵ, k, λ = S(o.eta), S.(o.beta), _eps(T, o.epsilon), real(S)(o.k), S(o.lambda)
+  mt, vt, βt = state
+
+  D = _adahessian_diag(x, hvp)
+  @.. mt = β[1] * mt + (1 - β[1]) * dx
+  @.. vt = β[2] * vt + (1 - β[2]) * abs2(D)
+  dx′ = @lazy η * (mt / (1 - βt[1]) / (sqrt(vt / (1 - βt[2]))^k + ϵ) + λ * x)
+
+  return (mt, vt, _next_betas(βt, β)), dx′
+end
+
+# The estimate of the Hessian's diagonal, averaged over spatial dimensions. Only its
+# absolute value matters, as it is squared after any averaging:
+function _adahessian_diag(x, hvp)
+  ndims(x) < 3 && return hvp
+  dims = _adahessian_dims(x)
+  return sum(abs, Broadcast.materialize(hvp); dims) ./ prod(size(x, d) for d in dims)
+end
+
+function Base.show(io::IO, o::AdaHessian)
+  print(io, "AdaHessian(eta=$(o.eta), beta=$(o.beta), epsilon=$(o.epsilon), k=$(o.k), ",
+        "lambda=$(o.lambda))")
+end
+
+"""
     WeightDecay(λ = 5e-4)
     WeightDecay(; [lambda])
 
@@ -1311,9 +1436,9 @@ function init(o::MixedPrecision{T}, x::AbstractArray) where T
   return (xT, init(o.rule, xT))
 end
 
-function apply!(o::MixedPrecision{T}, state, x, dx) where T
+function apply!(o::MixedPrecision{T}, state, x, dx, dxs...) where T
   xT, st = state
-  st′, dx′ = apply!(o.rule, st, xT, dx)
+  st′, dx′ = apply!(o.rule, st, xT, dx, dxs...)
   xT = subtract!(xT, dx′)
   if maywrite(x)
     x .= xT

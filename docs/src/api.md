@@ -23,6 +23,7 @@ Optimisers.AdaBelief
 Optimisers.Lion
 Optimisers.Muon
 Optimisers.Adafactor
+Optimisers.AdaHessian
 ```
 
 In addition to the main course, you may wish to order some of these condiments:

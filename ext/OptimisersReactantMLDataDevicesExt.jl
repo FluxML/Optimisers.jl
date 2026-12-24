@@ -41,8 +41,8 @@ function Base.show(io::IO, opt::ReactantOptimiser)
     return nothing
 end
 
-Optimisers.apply!(opt::ReactantOptimiser, state, x, y) =
-    Optimisers.apply!(opt.opt, state, x, y)
+Optimisers.apply!(opt::ReactantOptimiser, state, x, y, ys...) =
+    Optimisers.apply!(opt.opt, state, x, y, ys...)
 
 Optimisers.init(opt::ReactantOptimiser, ps) = Optimisers.init(opt.opt, ps)
 
