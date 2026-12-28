@@ -803,8 +803,11 @@ function apply!(o::Muon, mom, x::AbstractMatrix{T}, dx) where T
   η, μ, λ = T(o.eta), T(o.mu), T(o.lambda)
 
   @.. mom = μ * mom + (1 - μ) * dx
-  O = _newton_schulz(o.nesterov ? (@. μ * mom + (1 - μ) * dx) : mom,
-                     o.ns_coefficients, o.ns_steps, o.epsilon)
+  O = if o.nesterov
+    _newton_schulz!((@. μ * mom + (1 - μ) * dx), o.ns_coefficients, o.ns_steps, o.epsilon)
+  else
+    _newton_schulz(mom, o.ns_coefficients, o.ns_steps, o.epsilon)
+  end
   γ = real(T)(_muon_lr_scale(o.adjust_lr_fn, size(x, 1), size(x, 2)))
 
   return mom, @lazy η * (γ * O + λ * x)
@@ -838,9 +841,21 @@ end
 # Keller Jordan's quintic iteration, X ← a X + (b A + c A²) X with A = X X', from X = G / ‖G‖.
 # The Gram matrix is taken on the shorter side, and the buffers are reused across steps.
 function _newton_schulz(G::AbstractMatrix{T}, coefficients, steps::Int, epsilon) where T
-  a, b, c = real(T).(coefficients)
   X = similar(G)
   X .= G ./ (sqrt.(_sumabs2(G)) .+ _eps(T, epsilon))  # reduces with dims to avoid a GPU readback
+  return _newton_schulz_steps!(X, coefficients, steps)
+end
+
+# Consumes a freshly allocated direction `G` in place when writable, avoiding an extra matrix
+# allocation in the Nesterov branch while keeping `_newton_schulz` non-mutating for borrowed inputs.
+function _newton_schulz!(G::AbstractMatrix{T}, coefficients, steps::Int, epsilon) where T
+  maywrite(G) || return _newton_schulz(G, coefficients, steps, epsilon)
+  G .= G ./ (sqrt.(_sumabs2(G)) .+ _eps(T, epsilon))  # reduces with dims to avoid a GPU readback
+  return _newton_schulz_steps!(G, coefficients, steps)
+end
+
+function _newton_schulz_steps!(X::AbstractMatrix{T}, coefficients, steps::Int) where T
+  a, b, c = real(T).(coefficients)
   tall = size(X, 1) > size(X, 2)
   k = min(size(X)...)
   A, B, Y = similar(X, k, k), similar(X, k, k), similar(X)

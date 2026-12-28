@@ -233,8 +233,10 @@ end
 end
 
 # Muon needs matrices. Eagerly, its Newton-Schulz iteration is compiled on its own.
-@testset "Muon on device matches CPU" begin
-    rule = Muon(0.01f0, 0.9f0, 0.1f0)
+@testset "Muon on device matches CPU, nesterov = $nesterov, steps = $steps" for
+    nesterov in (true, false), steps in (4, 5)
+    coef = steps == 4 ? (3f0, -4f0, 2f0) : (3.4445f0, -4.7750f0, 2.0315f0)
+    rule = Muon(0.01f0, 0.9f0, 0.1f0; nesterov, ns_coefficients = coef, ns_steps = steps)
     rng = Random.MersenneTwister(0)
     p = randn(rng, Float32, 6, 4)
     grads = [randn(rng, Float32, 6, 4) for _ in 1:3]
@@ -250,6 +252,8 @@ end
     end
     @test Array(p_ra) ≈ p_cpu rtol=1e-5
     @test Array(p_eager) ≈ p_cpu rtol=1e-5
+    @test Array(st_ra.state) ≈ st.state rtol=1e-5
+    @test Array(st_eager.state) ≈ st.state rtol=1e-5
 
     # `adjust!` converts and checks the new values as for the CPU rule.
     kw = (ns_coefficients = (3, -4, 2), ns_steps = Int32(3))
