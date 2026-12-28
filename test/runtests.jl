@@ -841,6 +841,12 @@ end
       # Ideally, perhaps the 3-arg update! could notice that grad.x===grad.y, and not accumulate the gradient in this case?
 
       @test_throws ArgumentError Optimisers.setup(Adam(), (; a=[1,2,3.], b=x_dx))  # Duplicated deep inside is not allowed
+
+      w0, dw0 = randn(Float32, 4, 3), randn(Float32, 4, 3)
+      w_dw = Duplicated(copy(w0), copy(dw0))
+      st_muon = Optimisers.setup(Muon(), w_dw)
+      Optimisers.update!(st_muon, w_dw)
+      @test w_dw.val ≈ Optimisers.update(Optimisers.setup(Muon(), w0), w0, dw0)[2]
     end
 
     isdefined(Base, :ispublic) && @testset "documented names are public" begin  # issue 221

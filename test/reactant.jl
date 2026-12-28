@@ -120,11 +120,13 @@ end
     @test Array(p_ra) ≈ p_cpu rtol=1e-6
 end
 
-@testset "Muon parity with CPU, size $sz" for sz in ((6, 4), (4, 6))
+@testset "Muon parity with CPU, size $sz, nesterov = $nesterov, steps = $steps" for
+    sz in ((6, 4), (4, 6)), nesterov in (true, false), steps in (4, 5)
     rng = Random.MersenneTwister(0)
     p = randn(rng, sz)
     grads = [randn(rng, sz) for _ in 1:3]
-    opt = Muon(0.011, 0.9, 0.1)
+    coef = steps == 4 ? (3.0, -4.0, 2.0) : (3.4445, -4.7750, 2.0315)
+    opt = Muon(0.011, 0.9, 0.1; nesterov, ns_coefficients = coef, ns_steps = steps)
 
     st_cpu, p_cpu = Optimisers.setup(opt, p), copy(p)
     for g in grads
@@ -138,6 +140,7 @@ end
         st_ra, p_ra = @jit Optimisers.update!(st_ra, p_ra, Reactant.to_rarray(g))
     end
     @test Array(p_ra) ≈ p_cpu rtol=1e-6
+    @test Array(st_ra.state) ≈ st_cpu.state rtol=1e-6
 end
 
 # The checks made by `adjust` cannot branch on traced numbers.

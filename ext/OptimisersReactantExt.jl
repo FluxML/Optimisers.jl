@@ -73,6 +73,12 @@ Optimisers._newton_schulz(G::Union{ConcretePJRTArray{<:Any,2},ConcreteIFRTArray{
 _compiled_newton_schulz(G, coefficients, steps, epsilon) =
     Reactant.@jit Optimisers._newton_schulz(G, coefficients, steps, epsilon)
 
+Optimisers._newton_schulz!(G::Union{ConcretePJRTArray{<:Any,2},ConcreteIFRTArray{<:Any,2}},
+                           coefficients, steps::Int, epsilon) =
+    Base.invokelatest(_compiled_newton_schulz!, G, coefficients, steps, epsilon)
+_compiled_newton_schulz!(G, coefficients, steps, epsilon) =
+    Reactant.@jit Optimisers._newton_schulz!(G, coefficients, steps, epsilon)
+
 const ReactantStyle = Union{
     Broadcast.ArrayStyle{ConcretePJRTArray}, Broadcast.ArrayStyle{ConcreteIFRTArray},
     Reactant.TracedRArrayOverrides.AbstractReactantArrayStyle,

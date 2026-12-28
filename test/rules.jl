@@ -597,69 +597,200 @@ end
 
   @testset "Newton-Schulz, $T, size $sz, $steps steps of $coef, eps $ϵ" for
       T in (Float64, ComplexF64), sz in ((6, 4), (4, 6), (5, 5)),
-      (coef, steps) in ((KELLER, 5), (KELLER, 1), ((3, -4, 2), 3), ((1.5, -0.5, 0.0), 7)),
+      (coef, steps) in ((KELLER, 5), (KELLER, 1), ((3, -4, 2), 3), ((3, -4, 2), 4), ((1.5, -0.5, 0.0), 7)),
       ϵ in (1e-7, 0.1)
     G = randn(T, sz)
-    @test Optimisers._newton_schulz(G, coef, steps, ϵ) ≈ orthogonalise(G, coef, steps, ϵ)
+    G0 = copy(G)
+    O = Optimisers._newton_schulz(G, coef, steps, ϵ)
+    @test G == G0
+    @test O ≈ orthogonalise(G, coef, steps, ϵ)
+    @test isequal(Optimisers._newton_schulz!(copy(G), coef, steps, ϵ), O)
   end
 
-  @testset "epsilon prevents dividing by zero, $T" for T in (Float32, Float64)
-    # A zero gradient leaves the momentum zero, so `norm(m)` is zero on the first step.
-    x = randn(T, 4, 3)
-    st, x′ = Optimisers.update(Optimisers.setup(Muon(), x), x, zeros(T, 4, 3))
-    @test x′ ≈ x  # no NaNs: the update is zero, as `0 / ϵ == 0`
-    @test !any(isnan, st.state)
+  @testset "zero and rank-one gradients, $T, size $sz, nesterov = $nesterov, $steps steps" for
+      T in (Float32, Float64, ComplexF32, ComplexF64), sz in ((5, 3), (3, 5)),
+      nesterov in (true, false), (coef, steps) in ((KELLER, 5), ((3, -4, 2), 4))
+    rule = Muon(0.02, 0.9, 0.1; nesterov, ns_coefficients = coef, ns_steps = steps)
+    x = randn(T, sz)
+    # Zero gradient leaves momentum zero, so `norm(m)` is zero and weight decay still applies.
+    st, x0 = Optimisers.update(Optimisers.setup(rule, x), x, zeros(T, sz))
+    @test x0 ≈ (1 - T(0.02) * T(0.1)) .* x
+    @test iszero(st.state)
+    @test !any(isnan, x0) && !any(isnan, st.state)
+
+    # Rank-one gradient has a single nonzero singular value.
+    g = randn(T, sz[1]) * randn(T, sz[2])'
+    g0 = copy(g)
+    st, x1 = Optimisers.update(Optimisers.setup(rule, x), x, g)
+    m_ref = T(0.1) .* g
+    u_ref = nesterov ? T(0.9) .* m_ref .+ T(0.1) .* g : m_ref
+    γ = real(T)(Optimisers._muon_lr_scale(:original, sz...))
+    tol = real(T) == Float32 ? 2f-4 : 1e-11
+    @test g == g0
+    @test st.state ≈ m_ref rtol=tol
+    @test x1 ≈ (1 - T(0.02) * T(0.1)) .* x .- T(0.02) .* γ .* orthogonalise(u_ref, coef, steps) rtol=tol
   end
 
-  @testset "reference algorithm, nesterov = $nesterov, size $sz, $steps steps of $coef, $fn" for
+  @testset "reference algorithm, $T, nesterov = $nesterov, size $sz, $steps steps of $coef, $fn" for
+      T in (Float32, Float64, ComplexF32, ComplexF64),
       nesterov in (true, false), sz in ((6, 4), (4, 6)),
-      (coef, steps) in ((KELLER, 5), ((3, -4, 2), 3)),
+      (coef, steps) in ((KELLER, 5), ((3, -4, 2), 4)),
       fn in (:original, :match_rms_adamw, :spectral_unclamped)
     # Keller Jordan's `muon_update` and `Muon.step`. From zero momentum the first two
     # orthogonalised inputs are parallel with or without `nesterov`, so take three steps.
     # Note that γ multiplies only the orthogonalised update, never the weight decay.
     η, μ, λ = 0.02, 0.9, 0.1
-    γ = Optimisers._muon_lr_scale(fn, sz...)
-    x = randn(sz)
+    γ = real(T)(Optimisers._muon_lr_scale(fn, sz...))
+    x = randn(T, sz)
     st = Optimisers.setup(
       Muon(η, μ, λ; nesterov, adjust_lr_fn = fn, ns_coefficients = coef, ns_steps = steps), x)
     x_ref, m = copy(x), zero(x)
+    tol = real(T) == Float32 ? 5f-4 : 1e-11
     for _ in 1:3
-      g = randn(sz)
-      m = μ * m + (1 - μ) * g
-      u = nesterov ? μ * m + (1 - μ) * g : m
-      x_ref = (1 - η * λ) * x_ref - η * γ * orthogonalise(u, coef, steps)
+      g = randn(T, sz)
+      m = T(μ) * m + (1 - T(μ)) * g
+      u = nesterov ? T(μ) * m + (1 - T(μ)) * g : m
+      x_ref = (1 - T(η) * T(λ)) * x_ref - T(η) * γ * orthogonalise(u, coef, steps)
       st, x = Optimisers.update(st, x, g)
     end
-    @test x ≈ x_ref
-    @test st.state ≈ m
+    @test x ≈ x_ref rtol=tol
+    @test st.state ≈ m rtol=tol
   end
 
-  @testset "element type $T" for T in (Float16, Float32, Float64, ComplexF32)
-    x = randn(T, 4, 3)
-    st, x′ = Optimisers.update(Optimisers.setup(Muon(), x), x, randn(T, 4, 3))
+  @testset "element type $T" for T in (Float16, BFloat16, Float32, Float64, ComplexF32, ComplexF64)
+    x = T.(randn(Float32, 4, 3))
+    g = T.(randn(Float32, 4, 3))
+    st, x′ = Optimisers.update(Optimisers.setup(Muon(), x), x, g)
     @test x′ isa Matrix{T}
     @test st.state isa Matrix{T}
   end
 
-  @testset "type stability, size $sz" for sz in ((8, 4), (4, 8))
+  @testset "type stability, size $sz, steps $steps" for sz in ((8, 4), (4, 8)), steps in (4, 5)
     x = randn(Float32, sz)
-    @inferred Optimisers._newton_schulz(x, KELLER, 5, 1e-7)
-    @inferred Optimisers.apply!(Muon(), zero(x), x, x)
+    @inferred Optimisers._newton_schulz(x, KELLER, steps, 1e-7)
+    @inferred Optimisers._newton_schulz!(copy(x), KELLER, steps, 1e-7)
+    @inferred Optimisers.apply!(Muon(ns_steps = steps), zero(x), x, x)
+    @inferred Optimisers.apply!(Muon(nesterov = false, ns_steps = steps), zero(x), x, x)
   end
 
-  @testset "StaticArrays" begin
+  @testset "StaticArrays, size $sz, nesterov = $nesterov, steps = $steps" for
+      sz in ((4, 3), (3, 4)), nesterov in (true, false), steps in (4, 5)
     # Like the "mutation check" above, but only up to rounding, as BLAS is not used.
-    x = randn(4, 3)
-    xs = SMatrix{4, 3}(x)
-    st, sts = Optimisers.setup(Muon(), x), Optimisers.setup(Muon(), xs)
+    R, C = sz
+    coef = steps == 4 ? (3.0, -4.0, 2.0) : KELLER
+    rule = Muon(ns_coefficients = coef, ns_steps = steps, nesterov = nesterov)
+    x = randn(R, C)
+    xs = SMatrix{R, C}(x)
+    st, sts = Optimisers.setup(rule, x), Optimisers.setup(rule, xs)
     for _ in 1:5
-      g = randn(4, 3)
+      g = randn(R, C)
       st, x = Optimisers.update!(st, x, g)
-      sts, xs = Optimisers.update!(sts, xs, SMatrix{4, 3}(g))
+      sts, xs = Optimisers.update!(sts, xs, SMatrix{R, C}(g))
     end
-    @test xs isa SMatrix{4, 3, Float64}
+    @test xs isa SMatrix{R, C, Float64}
     @test xs ≈ x
+
+    # Mixed writable Matrix state with immutable SMatrix gradient falls back cleanly:
+    m_mix, x_mix = zeros(Float32, R, C), ones(Float32, R, C)
+    gs = @SMatrix ones(Float32, R, C)
+    _, d_mix = Optimisers.apply!(rule, m_mix, x_mix, gs)
+    @test copy(d_mix) ≈ copy(Optimisers.apply!(rule, zeros(Float32, R, C), x_mix, Matrix(gs))[2])
+  end
+
+  @testset "saved lazy updates, aliasing, and chaining" begin
+    for nesterov in (true, false), steps in (4, 5)
+      coef = steps == 4 ? (3.0, -4.0, 2.0) : KELLER
+      rule = Muon(0.02, 0.9, 0.1; nesterov, ns_coefficients = coef, ns_steps = steps)
+      x = randn(Float32, 6, 4)
+      m = zeros(Float32, 6, 4)
+      g1, g2 = randn(Float32, 6, 4), randn(Float32, 6, 4)
+
+      # A saved lazy update remains valid across subsequent apply! calls that mutate `m`.
+      _, d1 = Optimisers.apply!(rule, m, x, g1)
+      saved = copy(d1)
+      Optimisers.apply!(rule, m, x, g2)
+      @test isequal(copy(d1), saved)
+
+      # Aliasing: `dx === x` and `dx === mom`.
+      x_sep, x_ali = copy(x), copy(x)
+      st_sep = Optimisers.setup(rule, x_sep)
+      st_ali = Optimisers.setup(rule, x_ali)
+      _, x_sep = Optimisers.update!(st_sep, x_sep, copy(x))
+      _, x_ali = Optimisers.update!(st_ali, x_ali, x_ali)
+      @test isequal(x_ali, x_sep) && isequal(st_ali.state, st_sep.state)
+
+      m_ali = copy(g1)
+      m_sep = copy(g1)
+      _, d_ali = Optimisers.apply!(rule, m_ali, x, m_ali)
+      _, d_sep = Optimisers.apply!(rule, m_sep, x, copy(g1))
+      @test isequal(m_ali, m_sep) && isequal(copy(d_ali), copy(d_sep))
+
+      # Views and transposed inputs are not mutated when passed as borrowed state or gradient.
+      parent_m = copy(g1)
+      view_m = view(parent_m, :, :)
+      m_out, d_view = Optimisers.apply!(rule, view_m, x, view(copy(g2), :, :))
+      @test parent_m == g1
+      @test copy(d_view) ≈ copy(Optimisers.apply!(rule, copy(g1), x, g2)[2])
+      @test m_out ≈ 0.9f0 .* g1 .+ 0.1f0 .* g2
+
+      # Tied weights and freeze!/thaw!.
+      w = copy(x)
+      tied = (a = w, b = transpose(w))
+      st_tied = Optimisers.setup(rule, tied)
+      gt = randn(Float32, 4, 6)
+      _, tied2 = Optimisers.update(st_tied, tied, (a = g1, b = gt))
+      _, w_ref = Optimisers.update(Optimisers.setup(rule, x), x, g1 .+ transpose(gt))
+      @test tied2.b.parent === tied2.a
+      @test tied2.a ≈ w_ref
+      Optimisers.freeze!(st_tied.a)
+      _, tied_frozen = Optimisers.update(st_tied, tied, (a = g1, b = gt))
+      @test tied_frozen.a == w
+      Optimisers.thaw!(st_tied)
+      _, tied_thawed = Optimisers.update(st_tied, tied, (a = g1, b = gt))
+      @test tied_thawed.a ≈ w_ref
+
+      # Chaining before and after Muon, AccumGrad, and MixedPrecision.
+      for chain in (
+          OptimiserChain(ClipNorm(0.5), WeightDecay(0.05), rule),
+          OptimiserChain(rule, ClipNorm(0.5)),
+        )
+        stc = Optimisers.setup(chain, copy(x))
+        stc, xc = Optimisers.update(stc, copy(x), g1)
+        @test all(isfinite, xc) && xc != x
+      end
+
+      st_acc = Optimisers.setup(OptimiserChain(AccumGrad(2), rule), copy(x))
+      st_acc, x_acc1 = Optimisers.update(st_acc, copy(x), g1)
+      @test x_acc1 == x
+      st_acc, x_acc2 = Optimisers.update(st_acc, x_acc1, g2)
+      _, x_mean = Optimisers.update(Optimisers.setup(rule, copy(x)), copy(x), (g1 .+ g2) ./ 2)
+      @test x_acc2 ≈ x_mean
+
+      x16, g16 = Float16.(x), Float16.(g1)
+      st_mp, x16′ = Optimisers.update(Optimisers.setup(MixedPrecision(Float32, rule), x16), x16, g16)
+      @test x16′ isa Matrix{Float16} && all(isfinite, x16′)
+
+      # Reconstructed aliased views from `destructure(model; alias = true)`.
+      flat, re = destructure((w = copy(x),); alias = true)
+      m_alias = re(copy(flat))
+      _, m_alias2 = Optimisers.update(Optimisers.setup(rule, m_alias), m_alias, (w = g1,))
+      _, x_dense2 = Optimisers.update(Optimisers.setup(rule, copy(x)), copy(x), g1)
+      @test m_alias2.w ≈ x_dense2
+    end
+
+    # Consuming the private Nesterov direction in place avoids an extra matrix allocation,
+    # matching the allocation count of `nesterov = false`.
+    for sz in ((64, 16), (16, 64)), steps in (4, 5)
+      x = randn(Float32, sz)
+      g = randn(Float32, sz)
+      m_nest, m_plain = zero(x), zero(x)
+      r_nest = Muon(nesterov = true, ns_steps = steps)
+      r_plain = Muon(nesterov = false, ns_steps = steps)
+      Optimisers.apply!(r_nest, m_nest, x, g)
+      Optimisers.apply!(r_plain, m_plain, x, g)
+      @test (@allocated Optimisers.apply!(r_nest, m_nest, x, g)) ==
+            (@allocated Optimisers.apply!(r_plain, m_plain, x, g))
+    end
   end
 end
 

@@ -39,11 +39,29 @@ end
 end
 
 GPU_RULES = [
-  Descent(), Adam(), RMSProp(), NAdam(),
+  Descent(), Adam(), RMSProp(), NAdam(), Muon(),
   OptimiserChain(WeightDecay(), Adam(0.001)),
   OptimiserChain(ClipNorm(), Adam(0.001)),
+  OptimiserChain(ClipNorm(), Muon(nesterov = false, ns_steps = 4)),
   OptimiserChain(ClipGrad(0.5), Momentum()),
 ]
+
+@testset "Muon on JLArray, size $sz, nesterov = $nesterov, steps = $steps" for
+    sz in ((6, 4), (4, 6)), nesterov in (true, false), steps in (4, 5)
+  coef = steps == 4 ? (3.0, -4.0, 2.0) : (3.4445, -4.7750, 2.0315)
+  rule = Muon(0.02f0, 0.9f0, 0.1f0; nesterov, ns_coefficients = coef, ns_steps = steps)
+  x = randn(Float32, sz)
+  xj = jl(copy(x))
+  st, stj = Optimisers.setup(rule, x), Optimisers.setup(rule, xj)
+  for _ in 1:3
+    g = randn(Float32, sz)
+    st, x = Optimisers.update!(st, x, g)
+    stj, xj = Optimisers.update!(stj, xj, jl(copy(g)))
+  end
+  @test xj isa JLArray{Float32, 2}
+  @test Array(xj) ≈ x rtol=1e-5
+  @test Array(stj.state) ≈ st.state rtol=1e-5
+end
 
 @testset "rules: simple sum" begin
   @testset "$(typeof(o).name.name)" for o in GPU_RULES
